@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Production & TS caches
+dist/
+*.tsbuildinfo
+
+# Local secrets & environment variables (NEVER commit real keys/passwords)
+.env
+.env.local
+.env.*.local
+
+# Internal scratch / design docs & local audit artifacts
+*.docx
+FINAL_VERIFICATION_REPORT.md
+TEST_REPORT.md
+.DS_Store
+Thumbs.db
+*.log

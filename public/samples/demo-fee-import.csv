@@ -1,0 +1,6 @@
+admission_number,student_name,grade,section,guardian_name,guardian_contact,consent_status,invoice_number,due_date,total_amount
+ADM-2026-0201,Rohan Kulkarni,Grade 10,A,Mr. Sanjay Kulkarni,+919811112222,GRANTED,INV-2026-0301,2026-11-15,45000
+ADM-2026-0202,Meera Iyer,Grade 8,B,Mrs. Kavita Iyer,+919822223333,GRANTED,INV-2026-0302,2026-11-20,38000
+ADM-2026-0203,Kabir Malhotra,Grade 11,A,Mr. Vikram Malhotra,+919833334444,PENDING,INV-2026-0303,2026-12-01,52000
+ADM-2026-0001,Vivaan Reddy,Grade 9,B,Mr./Mrs. Reddy,+919810003719,GRANTED,INV-2026-0304,2026-12-20,35000
+,Invalid Missing Adm,Grade 8,A,Mr. Error,+919800000000,GRANTED,INV-2026-0305,2026-12-20,25000
