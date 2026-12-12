@@ -215,7 +215,7 @@ export function useWorkflowPolling(
           .from('workflow_runs')
           .select('*')
           .eq('id', trackedRunId)
-          .single();
+          .maybeSingle();
 
         if (selectErr) {
           if (!cancelled) setError(selectErr.message);

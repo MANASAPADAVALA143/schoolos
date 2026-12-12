@@ -61,7 +61,6 @@ export function LoginPage() {
         title: 'Signed in to Gnanova School OS',
         description: `Authenticated as ${email.trim()}`,
       });
-      navigate('/dashboard', { replace: true });
     } catch (err) {
       const msg = formatAuthError(err);
       setAuthError(msg);
@@ -155,7 +154,7 @@ export function LoginPage() {
           <div className="flex items-center justify-between text-[11px] text-slate-400">
             <span>Control Plane</span>
             <span className="text-[#C9A96E]">
-              {USE_MOCKS ? 'Local Mock Adapter' : 'Supabase Auth + school_members RBAC'}
+              {USE_MOCKS ? 'Local Mock Adapter' : 'Supabase Auth + RBAC'}
             </span>
           </div>
           <div className="mt-4 grid grid-cols-3 gap-4 border-t border-white/10 pt-4 text-xs">
@@ -165,7 +164,7 @@ export function LoginPage() {
             </div>
             <div>
               <p className="text-[11px] text-slate-400">RBAC Roles</p>
-              <div className="mt-1 font-semibold text-[#14B8A6]">4 Strict Roles</div>
+              <div className="mt-1 font-semibold text-[#14B8A6]">5 Strict Roles</div>
             </div>
             <div>
               <p className="text-[11px] text-slate-400">Auditability</p>
@@ -200,7 +199,7 @@ export function LoginPage() {
                   1-Click Demo Role Access
                 </span>
               </div>
-              <Badge variant="gold">school_members RBAC</Badge>
+              <Badge variant="gold">Supabase RBAC</Badge>
             </div>
 
             <div className="grid grid-cols-1 gap-2.5">
@@ -209,7 +208,7 @@ export function LoginPage() {
                 const badgeVariant =
                   profile.role === 'PRINCIPAL'
                     ? 'gold'
-                    : profile.role === 'FINANCE_MANAGER'
+                    : profile.role === 'FINANCE_MANAGER' || profile.role === 'TRANSPORT_MANAGER'
                       ? 'teal'
                       : profile.role === 'SCHOOL_ADMIN'
                         ? 'navy'

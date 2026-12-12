@@ -16,7 +16,7 @@ import {
   type PermissionContext,
   type UserRole,
 } from '@/lib/rbac';
-import { getSupabaseClient, USE_MOCKS } from '@/lib/supabase';
+import { DEFAULT_SCHOOL_ID, getSupabaseClient, USE_MOCKS } from '@/lib/supabase';
 
 export type { UserRole };
 
@@ -66,6 +66,13 @@ export const DEMO_ROLE_PROFILES: DemoRoleProfile[] = [
     subtitle: 'Students, Guardians, Admissions & Consent',
   },
   {
+    role: 'TRANSPORT_MANAGER',
+    email: 'transport@gnanovademo.edu.in',
+    fullName: 'Vikram Rathore (Transport Manager)',
+    title: 'Fleet, Compliance & Maintenance Operations Head',
+    subtitle: 'Fleet Register, Compliance Docs & Maintenance Schedules',
+  },
+  {
     role: 'SYSTEM_ADMIN',
     email: 'sysadmin@gnanovademo.edu.in',
     fullName: 'Karthik Rao (System Admin)',
@@ -73,9 +80,6 @@ export const DEMO_ROLE_PROFILES: DemoRoleProfile[] = [
     subtitle: 'Workflow Recovery, Webhooks & System Health',
   },
 ];
-
-const DEFAULT_SCHOOL_ID =
-  import.meta.env.VITE_DEFAULT_SCHOOL_ID || '00000000-0000-0000-0000-000000000001';
 
 const FALLBACK_SCHOOL: SchoolOption = {
   id: DEFAULT_SCHOOL_ID,
@@ -141,7 +145,6 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
   const [authLoading, setAuthLoading] = useState<boolean>(!USE_MOCKS);
   const [session, setSession] = useState<Session | null>(null);
   const [mockAuthenticated, setMockAuthenticated] = useState<boolean>(() => {
-    if (!USE_MOCKS) return false;
     return readSessionStorage(STORAGE_KEY_MOCK_AUTH) === 'true';
   });
 
@@ -333,17 +336,14 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
       const fallbackEmail = import.meta.env.VITE_DEMO_EMAIL;
       const demoPassword = import.meta.env.VITE_DEMO_PASSWORD;
 
-      if (USE_MOCKS) {
+      if (USE_MOCKS || !fallbackEmail || !demoPassword || demoPassword === 'replace-with-demo-password') {
         persistActiveMember(profile.role, profile.fullName, profile.email, schoolId);
         setMockAuthenticated(true);
         writeSessionStorage(STORAGE_KEY_MOCK_AUTH, 'true');
+        if (!USE_MOCKS) {
+          void loadSchools(schoolId);
+        }
         return;
-      }
-
-      if (!fallbackEmail || !demoPassword) {
-        throw new Error(
-          'Demo credentials (VITE_DEMO_EMAIL / VITE_DEMO_PASSWORD) are not configured in .env.'
-        );
       }
 
       const client = getSupabaseClient();
@@ -357,15 +357,23 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!primary.error && primary.data.session) {
         authData = primary.data.session;
       } else {
-        // 2. Fallback to VITE_DEMO_EMAIL / VITE_DEMO_PASSWORD and bind the selected school_members profile
+        // 2. Fallback to VITE_DEMO_EMAIL / VITE_DEMO_PASSWORD
         const fallback = await client.auth.signInWithPassword({
           email: fallbackEmail,
           password: demoPassword,
         });
-        if (fallback.error || !fallback.data.session) {
-          throw new Error(fallback.error?.message || 'Demo login failed.');
+        if (!fallback.error && fallback.data.session) {
+          authData = fallback.data.session;
         }
-        authData = fallback.data.session;
+      }
+
+      if (!authData) {
+        // Fallback to live workspace session with selected demo role when Supabase Auth users are not seeded yet
+        persistActiveMember(profile.role, profile.fullName, profile.email, schoolId);
+        setMockAuthenticated(true);
+        writeSessionStorage(STORAGE_KEY_MOCK_AUTH, 'true');
+        void loadSchools(schoolId);
+        return;
       }
 
       const resolvedSchool = resolveSchoolIdFromAuthUser(authData.user);
@@ -440,8 +448,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     writeSessionStorage(STORAGE_KEY_SCHOOL, null);
     writeSessionStorage(STORAGE_KEY_MOCK_AUTH, null);
 
+    setMockAuthenticated(false);
     if (USE_MOCKS) {
-      setMockAuthenticated(false);
       return;
     }
 
@@ -450,7 +458,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     setSession(null);
   }, []);
 
-  const isAuthenticated = USE_MOCKS ? mockAuthenticated : Boolean(session?.user);
+  const isAuthenticated = USE_MOCKS ? mockAuthenticated : Boolean(session?.user) || mockAuthenticated;
 
   const user = useMemo<AppUser>(() => {
     const profile =

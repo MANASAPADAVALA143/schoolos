@@ -1,38 +1,29 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import Papa from 'papaparse';
 import {
   AlertCircle,
-  AlertTriangle,
   ArrowDownUp,
-  BellRing,
+  ArrowRight,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Download,
-  Loader2,
+  Clock,
+  Pencil,
+  Phone,
   Search,
-  UploadCloud,
+  ShieldCheck,
+  ShieldX,
   UserPlus,
 } from 'lucide-react';
 import { api } from '@/api/endpoints';
-import type { ConsentStatus, FeeStudentCsvRow } from '@/api/types';
-import { useWorkflowPolling } from '@/hooks/useWorkflowPolling';
-import {
-  CSV_BATCH_SIZE,
-  computeWorkflowTimeoutMs,
-  runChunkedWorkflowBatches,
-  type BatchExecutionProgress,
-} from '@/lib/batchRunner';
-import { formatINR } from '@/lib/formatters';
+import type { ConsentStatus, StudentSummary } from '@/api/types';
+import { formatDate, formatINR } from '@/lib/formatters';
 import { hasPermission } from '@/lib/rbac';
 import { useAppStore } from '@/store/appStore';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
-import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -40,6 +31,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import {
   Select,
   SelectContent,
@@ -51,80 +43,107 @@ import { TableSkeleton } from '@/components/ui/skeleton';
 import { EmptyState, ErrorState } from '@/components/ui/states';
 import { useToast } from '@/components/ui/toast';
 
-const REQUIRED_CSV_COLUMNS = [
-  'admission_number',
-  'student_name',
-  'grade',
-  'section',
-  'guardian_name',
-  'guardian_contact',
-  'consent_status',
-  'invoice_number',
-  'due_date',
-  'total_amount',
-] as const;
+interface StudentFormState {
+  studentId?: string;
+  guardianId?: string;
+  name: string;
+  admissionNumber: string;
+  className: string;
+  section: string;
+  guardianName: string;
+  guardianPhone: string;
+  guardianEmail: string;
+  relationship: string;
+  consentStatus: ConsentStatus;
+}
 
-const SAMPLE_STUDENT_FEE_CSV = `admission_number,student_name,grade,section,guardian_name,guardian_contact,consent_status,invoice_number,due_date,total_amount
-GIS-2026-0101,Aarav Sharma,8,A,Vikram Sharma,+919848011223,GRANTED,INV-2026-0101,2026-10-15,64000
-GIS-2026-0102,Ananya Reddy,7,B,Lakshmi Reddy,+919849022334,GRANTED,INV-2026-0102,2026-10-15,58000
-GIS-2026-0103,Rohan Nair,10,A,Suresh Nair,+919845033445,PENDING,INV-2026-0103,2026-11-01,72000`;
+const EMPTY_FORM: StudentFormState = {
+  name: '',
+  admissionNumber: '',
+  className: 'Grade 8',
+  section: 'A',
+  guardianName: '',
+  guardianPhone: '',
+  guardianEmail: '',
+  relationship: 'parent',
+  consentStatus: 'granted',
+};
 
 export function StudentsPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { user, role, schoolId } = useAppStore();
-  const canImportFeeCsv = hasPermission(role, 'fees.import');
-  const canCreateStudent = hasPermission(role, 'students.create') && hasPermission(role, 'consent.manage');
-  const canRequestStudentReminder = hasPermission(role, 'reminders.prepare');
   const { toast } = useToast();
 
-  // School Admin Add Student & Guardian Consent Modal
-  const [admissionModalOpen, setAdmissionModalOpen] = useState(false);
-  const [admForm, setAdmForm] = useState<{
-    name: string;
-    admissionNumber: string;
-    className: string;
-    section: string;
-    guardianName: string;
-    guardianPhone: string;
-    guardianEmail: string;
-    consentStatus: ConsentStatus;
-  }>({
-    name: '',
-    admissionNumber: '',
-    className: 'Grade 8',
-    section: 'A',
-    guardianName: '',
-    guardianPhone: '',
-    guardianEmail: '',
-    consentStatus: 'granted',
+  const canCreateStudent =
+    hasPermission(role, 'students.create') && hasPermission(role, 'consent.manage');
+  const canEditStudent =
+    hasPermission(role, 'students.update') && hasPermission(role, 'consent.manage');
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [formState, setFormState] = useState<StudentFormState>(EMPTY_FORM);
+
+  const [search, setSearch] = useState(searchParams.get('search') ?? '');
+  const [grade, setGrade] = useState<string>('all');
+  const [section, setSection] = useState<string>('all');
+  const [consentFilter, setConsentFilter] = useState<string>('all');
+  const [contactHealth, setContactHealth] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<'name' | 'grade' | 'admissionNumber'>('name');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [page, setPage] = useState(1);
+  const pageSize = 15;
+
+  useEffect(() => {
+    const q = searchParams.get('search');
+    if (q !== null) setSearch(q);
+  }, [searchParams]);
+
+  const { data, isLoading, isError, error, refetch } = useQuery({
+    queryKey: [
+      'students',
+      schoolId,
+      search,
+      grade,
+      section,
+      consentFilter,
+      contactHealth,
+      sortBy,
+      sortDir,
+      page,
+    ],
+    queryFn: () =>
+      api.getStudents({
+        schoolId,
+        search,
+        grade,
+        section,
+        consentStatus: consentFilter,
+        contactHealth,
+        sortBy,
+        sortDir,
+        page,
+        pageSize,
+      }),
   });
 
-  const createStudentMutation = useMutation({
+  const saveStudentMutation = useMutation({
     mutationFn: () =>
       api.upsertStudentAndGuardian(
-        admForm,
+        formState,
         { userId: user.id, userName: user.name, userRole: role, userEmail: user.email },
         schoolId
       ),
     onSuccess: () => {
-      setAdmissionModalOpen(false);
-      setAdmForm({
-        name: '',
-        admissionNumber: '',
-        className: 'Grade 8',
-        section: 'A',
-        guardianName: '',
-        guardianPhone: '',
-        guardianEmail: '',
-        consentStatus: 'granted',
-      });
+      const isEdit = Boolean(formState.studentId);
+      setModalOpen(false);
+      setFormState(EMPTY_FORM);
       void queryClient.invalidateQueries({ queryKey: ['students', schoolId] });
+      void queryClient.invalidateQueries({ queryKey: ['fee-ledger', schoolId] });
       void queryClient.invalidateQueries({ queryKey: ['audit-logs'] });
       toast({
         variant: 'success',
-        title: 'Admission & Consent Saved',
+        title: isEdit ? 'Student & Consent Updated' : 'Admission & Consent Saved',
         description: 'Student, guardian contact, and communication consent recorded.',
       });
     },
@@ -137,265 +156,26 @@ export function StudentsPage() {
     },
   });
 
-  const [search, setSearch] = useState(searchParams.get('search') ?? '');
-  const [grade, setGrade] = useState<string>('all');
-  const [section, setSection] = useState<string>('all');
-  const [status, setStatus] = useState<string>('all');
-  const [balanceRange, setBalanceRange] = useState<string>('all');
-  const [sortBy, setSortBy] = useState<
-    'name' | 'grade' | 'outstandingBalance' | 'maxOverdueDays' | 'admissionNumber'
-  >('outstandingBalance');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
-  const [page, setPage] = useState(1);
-  const pageSize = 15;
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const openCreateModal = () => {
+    setFormState(EMPTY_FORM);
+    setModalOpen(true);
+  };
 
-  // WF01 CSV Import Modal State
-  const [importOpen, setImportOpen] = useState(false);
-  const [csvFileName, setCsvFileName] = useState<string | null>(null);
-  const [parsedRows, setParsedRows] = useState<FeeStudentCsvRow[]>([]);
-  const [csvErrors, setCsvErrors] = useState<string[]>([]);
-  const [importRunId, setImportRunId] = useState<string | null>(null);
-  const [reminderRunId, setReminderRunId] = useState<string | null>(null);
-  const [batchRunning, setBatchRunning] = useState(false);
-  const [batchProgress, setBatchProgress] = useState<BatchExecutionProgress | null>(null);
-  const [batchError, setBatchError] = useState<string | null>(null);
-  const batchAbortRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    const q = searchParams.get('search');
-    if (q !== null) setSearch(q);
-  }, [searchParams]);
-
-  const minBalance =
-    balanceRange === 'gt25k' ? 25000 : balanceRange === 'gt50k' ? 50000 : undefined;
-  const maxBalance = balanceRange === 'zero' ? 0 : undefined;
-
-  const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: [
-      'students',
-      schoolId,
-      search,
-      grade,
-      section,
-      status,
-      balanceRange,
-      sortBy,
-      sortDir,
-      page,
-    ],
-    queryFn: () =>
-      api.getStudents({
-        schoolId,
-        search,
-        grade,
-        section,
-        status,
-        minBalance,
-        maxBalance,
-        sortBy,
-        sortDir,
-        page,
-        pageSize,
-      }),
-  });
-
-  const importPolling = useWorkflowPolling(importRunId, {
-    timeoutMs: computeWorkflowTimeoutMs(parsedRows.length),
-    onSuccess: (run) => {
-      const rp = run.resultPayload ?? {};
-      const inserted = Number(rp.inserted ?? rp.inserted_count ?? 0);
-      const updated = Number(rp.updated ?? rp.updated_count ?? 0);
-      const rejected = Number(rp.rejected ?? rp.rejected_count ?? 0);
-      toast({
-        variant: 'success',
-        title: 'WF01 Fee & Student Import Completed',
-        description: `Inserted: ${inserted} · Updated: ${updated} · Rejected: ${rejected}`,
-      });
-      void queryClient.invalidateQueries({ queryKey: ['students'] });
-      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-    },
-    onError: () => {
-      // Error toast is automatically shown by useWorkflowPolling (WF07 metadata)
-    },
-  });
-
-  useWorkflowPolling(reminderRunId, {
-    onSuccess: () => {
-      setReminderRunId(null);
-      setSelectedIds(new Set());
-      toast({
-        variant: 'success',
-        title: 'Reminder Previews Generated',
-        description: 'Redirecting to Reminder Centre for approval & dispatch.',
-      });
-      navigate('/reminders');
-    },
-    onError: () => {
-      setReminderRunId(null);
-    },
-  });
-
-  const importMutation = useMutation({
-    mutationFn: (rows: FeeStudentCsvRow[]) =>
-      api.importFeeStudentCsv(
-        rows,
-        { userId: user.id, userName: user.name, userRole: role, userEmail: user.email },
-        schoolId
-      ),
-    onSuccess: (res) => {
-      setImportRunId(res.runId);
-      toast({
-        variant: 'info',
-        title: 'WF01 Fee Import Started',
-        description: `Processing ${parsedRows.length} row(s) via n8n...`,
-      });
-    },
-    onError: (err) => {
-      toast({
-        variant: 'error',
-        title: 'Failed to trigger WF01 Fee Import',
-        description: err instanceof Error ? err.message : 'Unknown error',
-      });
-    },
-  });
-
-  const prepareReminderMutation = useMutation({
-    mutationFn: (ids: string[]) =>
-      api.previewReminders(
-        ids,
-        { userId: user.id, userName: user.name, userRole: role, userEmail: user.email },
-        schoolId
-      ),
-    onSuccess: (res) => {
-      if (res.created) {
-        setSelectedIds(new Set());
-        toast({
-          variant: 'success',
-          title: `Prepared ${res.created.length} reminder draft(s)`,
-          description: 'Redirecting to Reminder Centre for approval.',
-        });
-        navigate('/reminders');
-        return;
-      }
-      setReminderRunId(res.runId);
-      toast({
-        variant: 'info',
-        title: 'Generating Reminder Previews (WF04)',
-        description: `Preparing consent-checked previews for ${selectedIds.size} student(s)...`,
-      });
-    },
-    onError: (err) => {
-      toast({
-        variant: 'error',
-        title: 'Unable to prepare reminders',
-        description: err instanceof Error ? err.message : 'Unknown error',
-      });
-    },
-  });
-
-  const parseCsvFile = (text: string, name: string) => {
-    setImportRunId(null);
-    setBatchProgress(null);
-    setBatchError(null);
-    Papa.parse<Record<string, string>>(text, {
-      header: true,
-      skipEmptyLines: true,
-      transformHeader: (h) => h.trim().toLowerCase(),
-      complete: (results) => {
-        const fields = results.meta.fields ?? [];
-        const missingCols = REQUIRED_CSV_COLUMNS.filter((c) => !fields.includes(c));
-        if (missingCols.length > 0) {
-          setCsvFileName(name);
-          setParsedRows([]);
-          setCsvErrors([`Missing required CSV columns: ${missingCols.join(', ')}`]);
-          return;
-        }
-
-        const errors: string[] = [];
-        const valid: FeeStudentCsvRow[] = [];
-
-        results.data.forEach((raw, idx) => {
-          const rowNum = idx + 2;
-          const admission_number = (raw.admission_number ?? '').trim();
-          const student_name = (raw.student_name ?? '').trim();
-          const grade = (raw.grade ?? '').trim();
-          const sectionVal = (raw.section ?? '').trim();
-          const guardian_name = (raw.guardian_name ?? '').trim();
-          const guardian_contact = (raw.guardian_contact ?? '').trim();
-          const consentRaw = (raw.consent_status ?? 'PENDING').trim().toUpperCase();
-          const invoice_number = (raw.invoice_number ?? '').trim();
-          const due_date = (raw.due_date ?? '').trim();
-          const amtNum = Number((raw.total_amount ?? '').replace(/[₹,\s]/g, ''));
-
-          if (!admission_number || !student_name || !invoice_number) {
-            errors.push(
-              `Row ${rowNum}: admission_number, student_name, and invoice_number are required.`
-            );
-            return;
-          }
-          if (!grade || !sectionVal || !guardian_name || !guardian_contact) {
-            errors.push(`Row ${rowNum}: grade, section, guardian_name, and guardian_contact are required.`);
-            return;
-          }
-          if (!['GRANTED', 'PENDING', 'REVOKED'].includes(consentRaw)) {
-            errors.push(
-              `Row ${rowNum}: consent_status "${raw.consent_status}" must be GRANTED, PENDING, or REVOKED.`
-            );
-            return;
-          }
-          if (!due_date || Number.isNaN(Date.parse(due_date))) {
-            errors.push(`Row ${rowNum}: invalid due_date "${due_date}". Use YYYY-MM-DD.`);
-            return;
-          }
-          if (!Number.isFinite(amtNum) || amtNum <= 0) {
-            errors.push(`Row ${rowNum}: total_amount "${raw.total_amount}" must be > 0.`);
-            return;
-          }
-
-          valid.push({
-            admission_number,
-            student_name,
-            grade: Number.isFinite(Number(grade)) ? Number(grade) : grade,
-            section: sectionVal,
-            guardian_name,
-            guardian_contact,
-            consent_status: consentRaw,
-            invoice_number,
-            due_date,
-            total_amount: amtNum,
-          });
-        });
-
-        setCsvFileName(name);
-        setCsvErrors(errors);
-        setParsedRows(valid);
-      },
+  const openEditModal = (st: StudentSummary) => {
+    setFormState({
+      studentId: st.id,
+      guardianId: st.guardianId,
+      name: st.name,
+      admissionNumber: st.admissionNumber,
+      className: st.grade > 0 ? `Grade ${st.grade}` : 'Grade 1',
+      section: st.section || 'A',
+      guardianName: st.guardianName === '—' ? '' : st.guardianName,
+      guardianPhone: st.guardianPhone ?? '',
+      guardianEmail: st.guardianEmail ?? '',
+      relationship: st.guardianRelation ?? 'parent',
+      consentStatus: st.consentStatus,
     });
-  };
-
-  const handleLoadDemoFeeCsv = async () => {
-    try {
-      const res = await fetch('/samples/demo-fee-import.csv');
-      if (res.ok) {
-        const text = await res.text();
-        parseCsvFile(text, 'demo-fee-import.csv');
-        return;
-      }
-    } catch {
-      // Fallback to inline sample if static asset unavailable
-    }
-    parseCsvFile(SAMPLE_STUDENT_FEE_CSV, 'demo-fee-import.csv');
-  };
-
-  const handleDownloadSampleCsv = () => {
-    const blob = new Blob([SAMPLE_STUDENT_FEE_CSV], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'sample_fee_student_import.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    setModalOpen(true);
   };
 
   const toggleSort = (col: typeof sortBy) => {
@@ -403,7 +183,7 @@ export function StudentsPage() {
       setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
     } else {
       setSortBy(col);
-      setSortDir('desc');
+      setSortDir('asc');
     }
     setPage(1);
   };
@@ -411,161 +191,74 @@ export function StudentsPage() {
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
-
-  const allOnPageSelected =
-    items.length > 0 && items.every((st) => selectedIds.has(st.id));
-
-  const toggleAllOnPage = () => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (allOnPageSelected) {
-        items.forEach((st) => next.delete(st.id));
-      } else {
-        items.forEach((st) => next.add(st.id));
-      }
-      return next;
-    });
-  };
-
-  const toggleRow = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const batchCompleted =
-    !batchRunning &&
-    batchProgress !== null &&
-    batchProgress.totalBatches > 1 &&
-    batchProgress.failedBatches.length === 0 &&
-    batchProgress.processedItems === batchProgress.totalItems;
-  const importResult = batchCompleted
-    ? (batchProgress.aggregatedMetrics as Record<string, unknown>)
-    : importPolling.run?.resultPayload;
-
-  const handleStartFeeImport = async () => {
-    if (parsedRows.length === 0) return;
-    setBatchError(null);
-    setBatchProgress(null);
-
-    if (parsedRows.length <= CSV_BATCH_SIZE) {
-      importMutation.mutate(parsedRows);
-      return;
-    }
-
-    setImportRunId(null);
-    setBatchRunning(true);
-    const controller = new AbortController();
-    batchAbortRef.current = controller;
-
-    try {
-      const result = await runChunkedWorkflowBatches({
-        items: parsedRows,
-        chunkSize: CSV_BATCH_SIZE,
-        perBatchTimeoutMs: computeWorkflowTimeoutMs(CSV_BATCH_SIZE),
-        signal: controller.signal,
-        triggerBatch: async (chunk) => {
-          const res = await api.importFeeStudentCsv(
-            chunk,
-            { userId: user.id, userName: user.name, userRole: role, userEmail: user.email },
-            schoolId
-          );
-          return res.runId;
-        },
-        onProgress: (p) => setBatchProgress(p),
-      });
-
-      void queryClient.invalidateQueries({ queryKey: ['students'] });
-      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-
-      if (result.failedBatches.length > 0) {
-        const msg = `${result.failedBatches.length} of ${result.totalBatches} batch(es) failed (e.g. Batch ${result.failedBatches[0].batchIndex}: ${result.failedBatches[0].error}).`;
-        setBatchError(msg);
-        toast({
-          variant: 'error',
-          title: 'Chunked Fee Import Partially Completed',
-          description: msg,
-        });
-      } else {
-        toast({
-          variant: 'success',
-          title: 'WF01 Bulk Import Completed',
-          description: `Processed ${result.totalItems} rows across ${result.totalBatches} batch(es).`,
-        });
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Bulk fee import aborted.';
-      setBatchError(msg);
-      toast({
-        variant: 'error',
-        title: 'Bulk Fee Import Stopped',
-        description: msg,
-      });
-    } finally {
-      batchAbortRef.current = null;
-      setBatchRunning(false);
-    }
-  };
+  const summary = data?.consentSummary;
+  const totalUnfilteredCount = summary
+    ? summary.granted + summary.pending + summary.revoked
+    : total;
 
   return (
     <div className="space-y-5">
+      {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="font-serif text-2xl font-semibold text-[#0B1F3A]">
-            Student Fee Register
+            Student &amp; Guardian Consent Directory
           </h1>
           <p className="mt-0.5 text-xs text-slate-500">
-            {total} student(s) · Click any student row to inspect invoices &amp; payment timeline
+            {total} student(s) · Guardian contact verification, WhatsApp reminder consent &amp; student profiles
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {canCreateStudent && (
-            <Button
-              variant="gold"
-              size="sm"
-              onClick={() => setAdmissionModalOpen(true)}
-            >
+            <Button variant="gold" size="sm" onClick={openCreateModal}>
               <UserPlus className="h-3.5 w-3.5" />
               Add Student &amp; Consent
             </Button>
           )}
-          {canImportFeeCsv ? (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setImportOpen(true);
-                setImportRunId(null);
-                setBatchProgress(null);
-                setBatchError(null);
-              }}
-            >
-              <UploadCloud className="h-3.5 w-3.5" />
-              Import Fee &amp; Student CSV
-            </Button>
-          ) : (
-            <Badge variant="gold">
-              PRINCIPAL · View Only (Finance / School Admin manage imports)
-            </Badge>
-          )}
-          {canRequestStudentReminder && selectedIds.size > 0 && (
-            <Button
-              variant="gold"
-              size="sm"
-              disabled={prepareReminderMutation.isPending || Boolean(reminderRunId)}
-              onClick={() => prepareReminderMutation.mutate(Array.from(selectedIds))}
-            >
-              <BellRing className="h-3.5 w-3.5" />
-              {reminderRunId
-                ? 'Generating Previews...'
-                : `Request Reminder (${selectedIds.size})`}
-            </Button>
-          )}
+          <Button variant="outline" size="sm" asChild>
+            <Link to="/fees">
+              Open Fee Ledger
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </Button>
         </div>
+      </div>
+
+      {/* Directory & Consent KPI Strip */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Card>
+          <CardContent className="p-4">
+            <p className="text-xs text-slate-500">Enrolled Students</p>
+            <p className="font-kpi mt-1 text-xl font-semibold tabular-nums text-[#0B1F3A]">
+              {totalUnfilteredCount}
+            </p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <p className="text-xs text-slate-500">WhatsApp Consent Granted</p>
+            <p className="font-kpi mt-1 text-xl font-semibold tabular-nums text-[#0F766E]">
+              {summary?.granted ?? 0}
+            </p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <p className="text-xs text-slate-500">Revoked / Pending Consent</p>
+            <p className="font-kpi mt-1 text-xl font-semibold tabular-nums text-rose-600">
+              {(summary?.revoked ?? 0) + (summary?.pending ?? 0)}
+            </p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <p className="text-xs text-slate-500">Invalid / Missing Phone</p>
+            <p className="font-kpi mt-1 text-xl font-semibold tabular-nums text-[#9A7838]">
+              {summary?.invalidContact ?? 0}
+            </p>
+          </CardContent>
+        </Card>
       </div>
 
       {/* Filters */}
@@ -579,7 +272,7 @@ export function StudentsPage() {
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="Search name, admission no., guardian..."
+              placeholder="Search student, admission no., guardian, phone..."
               className="pl-8 text-xs"
             />
           </div>
@@ -623,52 +316,50 @@ export function StudentsPage() {
           </Select>
 
           <Select
-            value={status}
+            value={consentFilter}
             onValueChange={(v) => {
-              setStatus(v);
+              setConsentFilter(v);
               setPage(1);
             }}
           >
             <SelectTrigger className="text-xs">
-              <SelectValue placeholder="All Statuses" />
+              <SelectValue placeholder="All Consent" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">All Statuses</SelectItem>
-              <SelectItem value="paid">Paid</SelectItem>
-              <SelectItem value="partial">Partial</SelectItem>
-              <SelectItem value="overdue">Overdue</SelectItem>
-              <SelectItem value="unpaid">Unpaid</SelectItem>
+              <SelectItem value="all">All Consent</SelectItem>
+              <SelectItem value="granted">Consent Granted</SelectItem>
+              <SelectItem value="pending">Consent Pending</SelectItem>
+              <SelectItem value="revoked">Consent Revoked</SelectItem>
             </SelectContent>
           </Select>
 
           <Select
-            value={balanceRange}
+            value={contactHealth}
             onValueChange={(v) => {
-              setBalanceRange(v);
+              setContactHealth(v);
               setPage(1);
             }}
           >
             <SelectTrigger className="text-xs">
-              <SelectValue placeholder="Balance Range" />
+              <SelectValue placeholder="All Contacts" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">Any Balance</SelectItem>
-              <SelectItem value="gt25k">Above ₹25,000</SelectItem>
-              <SelectItem value="gt50k">Above ₹50,000</SelectItem>
-              <SelectItem value="zero">Zero Balance (Paid)</SelectItem>
+              <SelectItem value="all">All Contacts</SelectItem>
+              <SelectItem value="valid">Valid Phone (+91)</SelectItem>
+              <SelectItem value="invalid">Invalid / Missing Phone</SelectItem>
             </SelectContent>
           </Select>
         </CardContent>
       </Card>
 
-      {/* Table */}
+      {/* Directory Table */}
       <Card>
         {isLoading ? (
           <TableSkeleton rows={8} />
         ) : isError ? (
           <div className="p-4">
             <ErrorState
-              title="Failed to load Student Fee Register"
+              title="Failed to load Student & Consent Directory"
               message={error instanceof Error ? error.message : undefined}
               onRetry={() => refetch()}
             />
@@ -677,7 +368,7 @@ export function StudentsPage() {
           <div className="p-4">
             <EmptyState
               title="No matching students"
-              description="Import a fee & student CSV or adjust your grade, section, and status filters."
+              description="Adjust your grade, section, consent, or contact health filters."
               action={
                 <Button
                   variant="outline"
@@ -686,8 +377,8 @@ export function StudentsPage() {
                     setSearch('');
                     setGrade('all');
                     setSection('all');
-                    setStatus('all');
-                    setBalanceRange('all');
+                    setConsentFilter('all');
+                    setContactHealth('all');
                   }}
                 >
                   Reset Filters
@@ -701,14 +392,7 @@ export function StudentsPage() {
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 bg-[#F5F7FA]/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                    <th className="w-10 px-4 py-3">
-                      <Checkbox
-                        checked={allOnPageSelected}
-                        onCheckedChange={toggleAllOnPage}
-                        aria-label="Select all students on page"
-                      />
-                    </th>
-                    <th className="px-3 py-3">
+                    <th className="px-4 py-3">
                       <button
                         type="button"
                         onClick={() => toggleSort('admissionNumber')}
@@ -735,28 +419,12 @@ export function StudentsPage() {
                         Class <ArrowDownUp className="h-3 w-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-3">Guardian &amp; Consent</th>
-                    <th className="px-3 py-3 text-right">Demand</th>
-                    <th className="px-3 py-3 text-right">Paid</th>
-                    <th className="px-3 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => toggleSort('outstandingBalance')}
-                        className="inline-flex items-center gap-1 hover:text-[#0B1F3A]"
-                      >
-                        Outstanding <ArrowDownUp className="h-3 w-3" />
-                      </button>
-                    </th>
-                    <th className="px-3 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => toggleSort('maxOverdueDays')}
-                        className="inline-flex items-center gap-1 hover:text-[#0B1F3A]"
-                      >
-                        Overdue <ArrowDownUp className="h-3 w-3" />
-                      </button>
-                    </th>
-                    <th className="px-4 py-3 text-right">Status</th>
+                    <th className="px-3 py-3">Guardian</th>
+                    <th className="px-3 py-3">Contact &amp; Validity</th>
+                    <th className="px-3 py-3">WhatsApp Consent</th>
+                    <th className="px-3 py-3 text-right">Fee Balance</th>
+                    <th className="px-3 py-3">Last Reminder</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -766,17 +434,7 @@ export function StudentsPage() {
                       onClick={() => navigate(`/students/${st.id}`)}
                       className="cursor-pointer transition-colors hover:bg-[#F6EFE2]/35"
                     >
-                      <td
-                        className="px-4 py-3"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <Checkbox
-                          checked={selectedIds.has(st.id)}
-                          onCheckedChange={() => toggleRow(st.id)}
-                          aria-label={`Select ${st.name}`}
-                        />
-                      </td>
-                      <td className="px-3 py-3 font-mono text-[11px] text-slate-600">
+                      <td className="px-4 py-3 font-mono text-[11px] text-slate-600">
                         {st.admissionNumber}
                       </td>
                       <td className="px-3 py-3 font-semibold text-[#0B1F3A]">{st.name}</td>
@@ -784,36 +442,85 @@ export function StudentsPage() {
                         Gr {st.grade || '—'}-{st.section}
                       </td>
                       <td className="px-3 py-3">
+                        <p className="font-medium text-slate-800">{st.guardianName}</p>
+                        <p className="text-[11px] capitalize text-slate-400">
+                          {st.guardianRelation || 'Guardian'}
+                        </p>
+                      </td>
+                      <td className="px-3 py-3">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-slate-700">{st.guardianName}</span>
-                          {!st.isContactValid && (
-                            <span title="Invalid phone number">
+                          <Phone className="h-3 w-3 text-slate-400" />
+                          <span className="font-mono text-[11px] text-slate-700">
+                            {st.guardianPhone || 'Missing'}
+                          </span>
+                          {st.isContactValid ? (
+                            <span title="Valid E.164 phone">
+                              <CheckCircle2 className="h-3.5 w-3.5 text-[#0F766E]" />
+                            </span>
+                          ) : (
+                            <span title="Invalid or missing phone number">
                               <AlertCircle className="h-3.5 w-3.5 text-rose-500" />
                             </span>
                           )}
                         </div>
-                        <span className="text-[11px] text-slate-400">
-                          Consent: {st.consentStatus.toUpperCase()}
-                        </span>
-                      </td>
-                      <td className="px-3 py-3 text-right tabular-nums text-slate-600">
-                        {formatINR(st.totalDemand)}
-                      </td>
-                      <td className="px-3 py-3 text-right tabular-nums text-[#0F766E]">
-                        {formatINR(st.totalPaid)}
-                      </td>
-                      <td className="px-3 py-3 text-right font-semibold tabular-nums text-[#0B1F3A]">
-                        {formatINR(st.outstandingBalance)}
-                      </td>
-                      <td className="px-3 py-3 text-right tabular-nums text-slate-600">
-                        {st.maxOverdueDays > 0 ? `${st.maxOverdueDays}d` : '—'}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        {st.status === 'paid' && <Badge variant="teal">Paid</Badge>}
-                        {st.status === 'partial' && <Badge variant="amber">Partial</Badge>}
-                        {(st.status === 'overdue' || st.status === 'unpaid') && (
-                          <Badge variant="rose">Overdue</Badge>
+                        {st.guardianEmail && (
+                          <p className="mt-0.5 text-[11px] text-slate-400">{st.guardianEmail}</p>
                         )}
+                      </td>
+                      <td className="px-3 py-3">
+                        {st.consentStatus === 'granted' && (
+                          <Badge variant="teal" className="gap-1">
+                            <ShieldCheck className="h-3 w-3" /> Granted
+                          </Badge>
+                        )}
+                        {st.consentStatus === 'pending' && (
+                          <Badge variant="amber" className="gap-1">
+                            <Clock className="h-3 w-3" /> Pending
+                          </Badge>
+                        )}
+                        {st.consentStatus === 'revoked' && (
+                          <Badge variant="rose" className="gap-1">
+                            <ShieldX className="h-3 w-3" /> Revoked
+                          </Badge>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-right tabular-nums">
+                        {st.outstandingBalance > 0 ? (
+                          <span className="font-semibold text-[#0B1F3A]">
+                            {formatINR(st.outstandingBalance)}
+                          </span>
+                        ) : (
+                          <Badge variant="teal">Settled</Badge>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-[11px] text-slate-500">
+                        {st.lastReminderSentAt ? formatDate(st.lastReminderSentAt) : '—'}
+                      </td>
+                      <td
+                        className="px-4 py-3 text-right"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="inline-flex items-center gap-1.5">
+                          {canEditStudent && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-2 text-[11px]"
+                              onClick={() => openEditModal(st)}
+                            >
+                              <Pencil className="h-3 w-3" />
+                              Edit
+                            </Button>
+                          )}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 px-2 text-[11px] text-[#9A7838] hover:text-[#0B1F3A]"
+                            onClick={() => navigate(`/students/${st.id}`)}
+                          >
+                            Profile →
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -853,20 +560,24 @@ export function StudentsPage() {
         )}
       </Card>
 
-      {/* School Admin: Add Student, Guardian & Communication Consent Modal */}
-      <Dialog open={admissionModalOpen} onOpenChange={setAdmissionModalOpen}>
+      {/* School Admin: Add / Edit Student, Guardian & Communication Consent Modal */}
+      <Dialog open={modalOpen} onOpenChange={setModalOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>New Student Admission &amp; Consent Record</DialogTitle>
+            <DialogTitle>
+              {formState.studentId
+                ? 'Edit Student & Guardian Consent'
+                : 'New Student Admission & Consent Record'}
+            </DialogTitle>
             <DialogDescription>
-              School Admin operational workflow: enroll student, link primary guardian, and set fee communication consent.
+              School Admin operational workflow: enroll or update student, guardian contact, and fee communication consent.
             </DialogDescription>
           </DialogHeader>
           <form
             className="space-y-3 text-xs"
             onSubmit={(e) => {
               e.preventDefault();
-              createStudentMutation.mutate();
+              saveStudentMutation.mutate();
             }}
           >
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -874,8 +585,10 @@ export function StudentsPage() {
                 <label className="mb-1 block font-medium text-[#0B1F3A]">Admission Number *</label>
                 <Input
                   required
-                  value={admForm.admissionNumber}
-                  onChange={(e) => setAdmForm((p) => ({ ...p, admissionNumber: e.target.value }))}
+                  value={formState.admissionNumber}
+                  onChange={(e) =>
+                    setFormState((p) => ({ ...p, admissionNumber: e.target.value }))
+                  }
                   placeholder="GIS-2026-0999"
                 />
               </div>
@@ -883,8 +596,8 @@ export function StudentsPage() {
                 <label className="mb-1 block font-medium text-[#0B1F3A]">Student Full Name *</label>
                 <Input
                   required
-                  value={admForm.name}
-                  onChange={(e) => setAdmForm((p) => ({ ...p, name: e.target.value }))}
+                  value={formState.name}
+                  onChange={(e) => setFormState((p) => ({ ...p, name: e.target.value }))}
                   placeholder="Aarav Verma"
                 />
               </div>
@@ -892,8 +605,8 @@ export function StudentsPage() {
                 <label className="mb-1 block font-medium text-[#0B1F3A]">Class / Grade *</label>
                 <Input
                   required
-                  value={admForm.className}
-                  onChange={(e) => setAdmForm((p) => ({ ...p, className: e.target.value }))}
+                  value={formState.className}
+                  onChange={(e) => setFormState((p) => ({ ...p, className: e.target.value }))}
                   placeholder="Grade 8"
                 />
               </div>
@@ -901,24 +614,30 @@ export function StudentsPage() {
                 <label className="mb-1 block font-medium text-[#0B1F3A]">Section *</label>
                 <Input
                   required
-                  value={admForm.section}
-                  onChange={(e) => setAdmForm((p) => ({ ...p, section: e.target.value }))}
+                  value={formState.section}
+                  onChange={(e) => setFormState((p) => ({ ...p, section: e.target.value }))}
                   placeholder="A"
                 />
               </div>
               <div>
                 <label className="mb-1 block font-medium text-[#0B1F3A]">Guardian Name</label>
                 <Input
-                  value={admForm.guardianName}
-                  onChange={(e) => setAdmForm((p) => ({ ...p, guardianName: e.target.value }))}
+                  value={formState.guardianName}
+                  onChange={(e) =>
+                    setFormState((p) => ({ ...p, guardianName: e.target.value }))
+                  }
                   placeholder="Rajesh Verma"
                 />
               </div>
               <div>
-                <label className="mb-1 block font-medium text-[#0B1F3A]">Guardian Phone (+91...)</label>
+                <label className="mb-1 block font-medium text-[#0B1F3A]">
+                  Guardian Phone (+91...)
+                </label>
                 <Input
-                  value={admForm.guardianPhone}
-                  onChange={(e) => setAdmForm((p) => ({ ...p, guardianPhone: e.target.value }))}
+                  value={formState.guardianPhone}
+                  onChange={(e) =>
+                    setFormState((p) => ({ ...p, guardianPhone: e.target.value }))
+                  }
                   placeholder="+919848011223"
                 />
               </div>
@@ -926,17 +645,19 @@ export function StudentsPage() {
                 <label className="mb-1 block font-medium text-[#0B1F3A]">Guardian Email</label>
                 <Input
                   type="email"
-                  value={admForm.guardianEmail}
-                  onChange={(e) => setAdmForm((p) => ({ ...p, guardianEmail: e.target.value }))}
+                  value={formState.guardianEmail}
+                  onChange={(e) =>
+                    setFormState((p) => ({ ...p, guardianEmail: e.target.value }))
+                  }
                   placeholder="parent@example.in"
                 />
               </div>
               <div>
-                <label className="mb-1 block font-medium text-[#0B1F3A]">Reminder Consent</label>
+                <label className="mb-1 block font-medium text-[#0B1F3A]">WhatsApp Consent</label>
                 <Select
-                  value={admForm.consentStatus}
+                  value={formState.consentStatus}
                   onValueChange={(v) =>
-                    setAdmForm((p) => ({ ...p, consentStatus: v as ConsentStatus }))
+                    setFormState((p) => ({ ...p, consentStatus: v as ConsentStatus }))
                   }
                 >
                   <SelectTrigger>
@@ -951,230 +672,24 @@ export function StudentsPage() {
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="outline" size="sm" onClick={() => setAdmissionModalOpen(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setModalOpen(false)}
+              >
                 Cancel
               </Button>
-              <Button type="submit" variant="gold" size="sm" disabled={createStudentMutation.isPending}>
-                {createStudentMutation.isPending ? 'Saving...' : 'Save Admission & Consent'}
+              <Button
+                type="submit"
+                variant="gold"
+                size="sm"
+                disabled={saveStudentMutation.isPending}
+              >
+                {saveStudentMutation.isPending ? 'Saving...' : 'Save Student & Consent'}
               </Button>
             </div>
           </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Import Fee & Student CSV Modal (WF01_FEE_IMPORT) */}
-      <Dialog open={importOpen} onOpenChange={setImportOpen}>
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>Import Fee &amp; Student CSV (WF01)</DialogTitle>
-            <DialogDescription>
-              Required columns: admission_number, student_name, grade, section, guardian_name,
-              guardian_contact, consent_status, invoice_number, due_date, total_amount
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-[#C9A96E] bg-[#F6EFE2]/50 px-4 py-2.5 text-xs font-medium text-[#0B1F3A] hover:bg-[#F6EFE2]">
-                <UploadCloud className="h-4 w-4 text-[#9A7838]" />
-                <span>{csvFileName ? `Selected: ${csvFileName}` : 'Choose .csv file'}</span>
-                <input
-                  type="file"
-                  accept=".csv,text/csv"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    const reader = new FileReader();
-                    reader.onload = (ev) =>
-                      parseCsvFile(String(ev.target?.result ?? ''), f.name);
-                    reader.readAsText(f);
-                    e.target.value = '';
-                  }}
-                />
-              </label>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Button variant="gold" size="sm" onClick={handleLoadDemoFeeCsv}>
-                  Load Demo Fee CSV
-                </Button>
-                <Button variant="outline" size="sm" onClick={handleDownloadSampleCsv}>
-                  <Download className="h-3.5 w-3.5" />
-                  Download Sample CSV
-                </Button>
-              </div>
-            </div>
-
-            {csvErrors.length > 0 && (
-              <div className="max-h-32 overflow-y-auto rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
-                <p className="mb-1 flex items-center gap-1.5 font-semibold">
-                  <AlertTriangle className="h-3.5 w-3.5" />
-                  Validation Errors ({csvErrors.length})
-                </p>
-                <ul className="list-disc space-y-0.5 pl-4">
-                  {csvErrors.slice(0, 10).map((err, i) => (
-                    <li key={i}>{err}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {parsedRows.length > 0 && (
-              <div className="rounded-xl border border-slate-200 bg-[#F5F7FA] p-3">
-                <p className="mb-2 text-xs font-semibold text-[#0B1F3A]">
-                  {parsedRows.length} validated row(s) ready for WF01_FEE_IMPORT
-                </p>
-                <div className="max-h-44 overflow-auto">
-                  <table className="w-full text-left text-[11px]">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-slate-500">
-                        <th className="py-1.5 pr-2">Adm No</th>
-                        <th className="py-1.5 pr-2">Student</th>
-                        <th className="py-1.5 pr-2">Class</th>
-                        <th className="py-1.5 pr-2">Invoice</th>
-                        <th className="py-1.5 pr-2">Due Date</th>
-                        <th className="py-1.5 text-right">Amount</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200/70">
-                      {parsedRows.slice(0, 8).map((r, i) => (
-                        <tr key={i}>
-                          <td className="py-1.5 pr-2 font-mono">{r.admission_number}</td>
-                          <td className="py-1.5 pr-2 font-medium text-[#0B1F3A]">
-                            {r.student_name}
-                          </td>
-                          <td className="py-1.5 pr-2">
-                            {r.grade}-{r.section}
-                          </td>
-                          <td className="py-1.5 pr-2 font-mono">{r.invoice_number}</td>
-                          <td className="py-1.5 pr-2">{r.due_date}</td>
-                          <td className="py-1.5 text-right font-semibold tabular-nums">
-                            {formatINR(r.total_amount)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            {batchRunning && batchProgress && (
-              <div className="space-y-2 rounded-xl border border-[#C9A96E] bg-[#F6EFE2]/60 p-3 text-xs text-[#0B1F3A]">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-2 font-medium">
-                    <Loader2 className="h-4 w-4 animate-spin text-[#9A7838]" />
-                    Batch {batchProgress.currentBatch} of {batchProgress.totalBatches} ·{' '}
-                    {batchProgress.processedItems} / {batchProgress.totalItems} rows
-                  </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => batchAbortRef.current?.abort()}
-                  >
-                    Cancel
-                  </Button>
-                </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
-                  <div
-                    className="h-full bg-[#0F766E] transition-all"
-                    style={{
-                      width: `${Math.round(
-                        (batchProgress.processedItems / Math.max(batchProgress.totalItems, 1)) * 100
-                      )}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {!batchRunning && importPolling.isRunning && (
-              <div className="flex items-center gap-2 rounded-xl border border-[#C9A96E] bg-[#F6EFE2]/60 p-3 text-xs text-[#0B1F3A]">
-                <Loader2 className="h-4 w-4 animate-spin text-[#9A7838]" />
-                <span>
-                  {importPolling.statusMessage || 'Tracking WF01_FEE_IMPORT via Supabase Realtime...'}
-                </span>
-              </div>
-            )}
-
-            {(batchError || importPolling.isFailed || importPolling.isTimedOut || importPolling.error) && (
-              <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                <span>
-                  {batchError ||
-                    importPolling.error ||
-                    importPolling.statusMessage ||
-                    importPolling.run?.errorMessage ||
-                    'WF01 import workflow failed or timed out.'}
-                </span>
-              </div>
-            )}
-
-            {(batchCompleted || importPolling.isCompleted) && importResult && (
-              <div className="space-y-2 rounded-xl border border-teal-200 bg-teal-50 p-3 text-xs text-teal-900">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 font-semibold">
-                    <CheckCircle2 className="h-4 w-4 text-teal-600" />
-                    WF01 Import Completed
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3 tabular-nums">
-                    <span>
-                      Inserted: <strong>{String(importResult.inserted ?? importResult.inserted_count ?? 0)}</strong>
-                    </span>
-                    <span>
-                      Updated: <strong>{String(importResult.updated ?? importResult.updated_count ?? 0)}</strong>
-                    </span>
-                    <span>
-                      Invoices: <strong>{String(importResult.invoices_upserted ?? 0)}</strong>
-                    </span>
-                    <span>
-                      Valid: <strong>{String(importResult.valid_count ?? parsedRows.length)}</strong>
-                    </span>
-                    <span>
-                      Rejected: <strong>{String(importResult.rejected_count ?? importResult.rejected ?? 0)}</strong>
-                    </span>
-                  </div>
-                </div>
-                {Array.isArray(importResult.rejected_samples) &&
-                  importResult.rejected_samples.length > 0 && (
-                    <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900">
-                      <strong>Rejected Samples:</strong>{' '}
-                      {JSON.stringify(importResult.rejected_samples)}
-                    </div>
-                  )}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="outline" size="sm" onClick={() => setImportOpen(false)}>
-                Close
-              </Button>
-              <Button
-                variant="default"
-                size="sm"
-                disabled={
-                  parsedRows.length === 0 ||
-                  batchRunning ||
-                  importMutation.isPending ||
-                  importPolling.isRunning
-                }
-                onClick={() => void handleStartFeeImport()}
-              >
-                {batchRunning || importMutation.isPending || importPolling.isRunning ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Importing...
-                  </>
-                ) : (
-                  <>
-                    <UploadCloud className="h-3.5 w-3.5" />
-                    Import {parsedRows.length} Row(s)
-                  </>
-                )}
-              </Button>
-            </div>
-          </div>
         </DialogContent>
       </Dialog>
     </div>

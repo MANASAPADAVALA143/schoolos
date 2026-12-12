@@ -7,11 +7,16 @@ import { AppLayout } from '@/components/layout/AppLayout';
 import { getDefaultRouteForRole, hasPermission } from '@/lib/rbac';
 import { LoginPage } from '@/pages/LoginPage';
 import { DashboardPage } from '@/pages/DashboardPage';
+import { FeeLedgerPage } from '@/pages/FeeLedgerPage';
 import { FeeOverviewPage } from '@/pages/FeeOverviewPage';
 import { StudentsPage } from '@/pages/StudentsPage';
 import { StudentProfilePage } from '@/pages/StudentProfilePage';
 import { BankImportPage } from '@/pages/BankImportPage';
 import { ReconciliationPage } from '@/pages/ReconciliationPage';
+import { VendorPayablesPage } from '@/pages/VendorPayablesPage';
+import { ProcurementInventoryPage } from '@/pages/ProcurementInventoryPage';
+import { BudgetControlPage } from '@/pages/BudgetControlPage';
+import { TransportPage } from '@/pages/TransportPage';
 import { IntelligencePage } from '@/pages/IntelligencePage';
 import { RemindersPage } from '@/pages/RemindersPage';
 import { WorkflowsPage } from '@/pages/WorkflowsPage';
@@ -81,7 +86,16 @@ function AppRoutes() {
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route element={<ProtectedShell />}>
-        <Route path="/" element={<Navigate to={defaultRoute} replace />} />
+        <Route
+          path="/"
+          element={
+            hasPermission(role, 'reports.operational.read') ? (
+              <DashboardPage />
+            ) : (
+              <Navigate to={defaultRoute} replace />
+            )
+          }
+        />
         <Route
           path="/dashboard"
           element={
@@ -90,6 +104,17 @@ function AppRoutes() {
               deniedMessage="Access Denied: Executive & Operations Dashboard is restricted for System Admin"
             >
               <DashboardPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/fees"
+          element={
+            <ProtectedRoute
+              allowed={hasPermission(role, 'fees.read')}
+              deniedMessage="Access Denied: Fee Collection & Student Ledger is restricted from System Admin"
+            >
+              <FeeLedgerPage />
             </ProtectedRoute>
           }
         />
@@ -178,6 +203,64 @@ function AppRoutes() {
               deniedMessage="Access Denied: Fee Reminder Centre is restricted from System Admin"
             >
               <RemindersPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/vendor-payables"
+          element={
+            <ProtectedRoute
+              allowed={hasPermission(role, 'reports.financial.read')}
+              deniedMessage="Access Denied: Vendor Payables & 3-Way Match is restricted to Principal and Finance Manager"
+            >
+              <VendorPayablesPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/procurement-inventory"
+          element={
+            <ProtectedRoute
+              allowed={hasPermission(role, 'reports.operational.read')}
+              deniedMessage="Access Denied: Procurement & Inventory is restricted from System Admin"
+            >
+              <ProcurementInventoryPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/budget-control"
+          element={
+            <ProtectedRoute
+              allowed={hasPermission(role, 'reports.financial.read')}
+              deniedMessage="Access Denied: Budget Control is restricted to Principal and Finance Manager"
+            >
+              <BudgetControlPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/transport"
+          element={
+            <ProtectedRoute
+              allowed={
+                hasPermission(role, 'reports.operational.read') ||
+                hasPermission(role, 'transport.manage')
+              }
+              deniedMessage="Access Denied: Transport & Fleet Compliance is restricted from System Admin"
+            >
+              <TransportPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/workflow-monitor"
+          element={
+            <ProtectedRoute
+              allowed={hasPermission(role, 'workflows.monitor')}
+              deniedMessage="Access Denied: Automation & Audit Monitor is restricted from School Admin"
+            >
+              <WorkflowsPage />
             </ProtectedRoute>
           }
         />

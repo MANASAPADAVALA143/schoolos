@@ -64,8 +64,11 @@ function toStudentSummary(st: StudentDetail): StudentSummary {
     name: st.name,
     grade: st.grade,
     section: st.section,
+    guardianId: st.guardian.id,
     guardianName: st.guardianName,
+    guardianRelation: st.guardian.relation,
     guardianPhone: st.guardianPhone,
+    guardianEmail: st.guardian.email,
     consentStatus: st.consentStatus,
     isContactValid: st.isContactValid,
     totalDemand: st.totalDemand,
@@ -224,6 +227,8 @@ export const mockAdapter = {
     grade?: string;
     section?: string;
     status?: string;
+    consentStatus?: string;
+    contactHealth?: string;
     minBalance?: number;
     maxBalance?: number;
     sortBy?: 'name' | 'grade' | 'outstandingBalance' | 'maxOverdueDays' | 'admissionNumber';
@@ -240,7 +245,8 @@ export const mockAdapter = {
         (s) =>
           s.name.toLowerCase().includes(q) ||
           s.admissionNumber.toLowerCase().includes(q) ||
-          s.guardianName.toLowerCase().includes(q)
+          s.guardianName.toLowerCase().includes(q) ||
+          s.guardianPhone.toLowerCase().includes(q)
       );
     }
     if (params.grade && params.grade !== 'all') {
@@ -251,6 +257,22 @@ export const mockAdapter = {
     }
     if (params.status && params.status !== 'all') {
       list = list.filter((s) => s.status === params.status);
+    }
+
+    const consentSummary = {
+      granted: list.filter((s) => s.consentStatus === 'granted').length,
+      pending: list.filter((s) => s.consentStatus === 'pending').length,
+      revoked: list.filter((s) => s.consentStatus === 'revoked').length,
+      invalidContact: list.filter((s) => !s.isContactValid).length,
+    };
+
+    if (params.consentStatus && params.consentStatus !== 'all') {
+      list = list.filter((s) => s.consentStatus === params.consentStatus);
+    }
+    if (params.contactHealth === 'valid') {
+      list = list.filter((s) => s.isContactValid);
+    } else if (params.contactHealth === 'invalid') {
+      list = list.filter((s) => !s.isContactValid);
     }
     if (typeof params.minBalance === 'number') {
       list = list.filter((s) => s.outstandingBalance >= params.minBalance!);
@@ -281,6 +303,7 @@ export const mockAdapter = {
       total: list.length,
       page,
       pageSize,
+      consentSummary,
     };
   },
 

@@ -20,8 +20,9 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { api } from '@/api/endpoints';
+import { operationsApi } from '@/api/operationsApi';
 import type { HistoricalDailyReport } from '@/api/types';
-import { useWorkflowPolling } from '@/hooks/useWorkflowPolling';
+import { useWorkflowRunTracker } from '@/hooks/useWorkflowRunTracker';
 import { formatDateTime, formatINR, formatINRCompact } from '@/lib/formatters';
 import { hasPermission } from '@/lib/rbac';
 import { useAppStore } from '@/store/appStore';
@@ -66,31 +67,23 @@ export function ReportsPage() {
     queryFn: () => api.getHistoricalDailyReports(schoolId),
   });
 
-  const wf06Polling = useWorkflowPolling(activeRunId, {
+  const wf06Polling = useWorkflowRunTracker(activeRunId, {
     onSuccess: (run) => {
       setActiveRunId(null);
-      if (run.resultPayload) {
-        setLiveReportPayload(run.resultPayload);
+      if (run.outputSummary ?? run.resultPayload) {
+        setLiveReportPayload(run.outputSummary ?? run.resultPayload ?? null);
         setSelectedHistoryItem(null);
       }
       void queryClient.invalidateQueries({ queryKey: ['reports', schoolId] });
       void queryClient.invalidateQueries({ queryKey: ['daily-reports-history', schoolId] });
       void queryClient.invalidateQueries({ queryKey: ['audit-logs'] });
-      toast({
-        variant: 'success',
-        title: 'Daily Report Generated (WF06)',
-        description: run.summary,
-      });
     },
-    onError: () => {
-      // Keep activeRunId until user dismisses so timeout/error banner remains visible
-    },
+    onError: () => {},
   });
 
   const generateMutation = useMutation({
     mutationFn: () =>
-      api.generateDailyReport(
-        selectedDate,
+      operationsApi.triggerWf06Sweep(
         {
           userId: user.id,
           userName: user.name,
@@ -104,7 +97,7 @@ export function ReportsPage() {
       toast({
         variant: 'info',
         title: 'Generating Daily Report (WF06)',
-        description: 'Triggering WF06_DAILY_REPORT in n8n...',
+        description: `Triggering WF06 via bridge (${res.batchId})...`,
       });
     },
     onError: (err) => {
@@ -222,10 +215,10 @@ export function ReportsPage() {
             <Button
               variant="gold"
               size="sm"
-              disabled={wf06Polling.isRunning || generateMutation.isPending}
+              disabled={wf06Polling.isTracking || generateMutation.isPending}
               onClick={() => generateMutation.mutate()}
             >
-              {wf06Polling.isRunning || generateMutation.isPending ? (
+              {wf06Polling.isTracking || generateMutation.isPending ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   Running WF06...
@@ -249,24 +242,23 @@ export function ReportsPage() {
         </div>
       )}
 
-      {(wf06Polling.isRunning || wf06Polling.isTimedOut || wf06Polling.isFailed) && (
+      {(wf06Polling.isTracking || wf06Polling.isTimedOut || wf06Polling.status === 'failed') && (
         <div
           className={`no-print flex items-center justify-between gap-3 rounded-[14px] border px-4 py-2.5 text-xs ${
-            wf06Polling.isTimedOut || wf06Polling.isFailed
+            wf06Polling.isTimedOut || wf06Polling.status === 'failed'
               ? 'border-rose-200 bg-rose-50 text-rose-800'
               : 'border-[#C9A96E] bg-[#F6EFE2]/60 text-[#0B1F3A]'
           }`}
         >
           <span className="flex items-center gap-2">
-            {wf06Polling.isRunning && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#9A7838]" />}
-            {wf06Polling.error || wf06Polling.statusMessage || 'Tracking WF06 Daily Report...'}
+            {wf06Polling.isTracking && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#9A7838]" />}
+            {wf06Polling.error || wf06Polling.run?.summary || `Tracking WF06 Daily Report (${wf06Polling.elapsedSeconds}s)...`}
           </span>
-          {(wf06Polling.isTimedOut || wf06Polling.isFailed) && (
+          {(wf06Polling.isTimedOut || wf06Polling.status === 'failed') && (
             <Button
               variant="outline"
               size="sm"
               onClick={() => {
-                wf06Polling.reset();
                 setActiveRunId(null);
               }}
             >

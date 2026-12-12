@@ -3,15 +3,18 @@ import { NavLink } from 'react-router-dom';
 import {
   Activity,
   BellRing,
+  Bus,
   FileSpreadsheet,
   GitCompareArrows,
   Landmark,
   LayoutDashboard,
+  PackageCheck,
   PieChart,
+  ReceiptIndianRupee,
   ShieldCheck,
   Sparkles,
-  UploadCloud,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { formatRoleLabel, hasPermission } from '@/lib/rbac';
@@ -38,45 +41,66 @@ export function Sidebar({
 
   const navItems: NavItem[] = [
     {
-      label: role === 'PRINCIPAL' ? 'Principal Dashboard' : 'Operations Dashboard',
+      label: 'Executive Command',
       to: '/dashboard',
       icon: LayoutDashboard,
-      visible: hasPermission(role, 'reports.operational.read'),
+      visible: hasPermission(role, 'reports.operational.read') && role !== 'TRANSPORT_MANAGER',
       group: 'overview',
     },
     {
-      label: 'Fee Overview',
+      label: 'Fee & Student Ledger',
+      to: '/fees',
+      icon: Wallet,
+      visible: hasPermission(role, 'fees.read'),
+      group: 'overview',
+    },
+    {
+      label: 'Fee Analytics',
       to: '/fee-overview',
       icon: PieChart,
       visible: hasPermission(role, 'fees.read'),
       group: 'overview',
     },
     {
-      label: 'Student & Consent Register',
+      label: 'Student & Consent',
       to: '/students',
       icon: Users,
       visible: hasPermission(role, 'students.read'),
       group: 'overview',
     },
     {
-      label: 'Bank Statement Import',
-      to: '/bank-import',
-      icon: UploadCloud,
-      visible: hasPermission(role, 'bank_statement.import'),
-      group: 'operations',
-    },
-    {
-      label: 'Reconciliation Centre',
+      label: 'Bank Reconciliation',
       to: '/reconciliation',
       icon: GitCompareArrows,
       visible: hasPermission(role, 'payments.reconcile'),
       group: 'operations',
     },
     {
-      label: 'Collection Intelligence',
-      to: '/intelligence',
+      label: 'Vendor Payables',
+      to: '/vendor-payables',
+      icon: ReceiptIndianRupee,
+      visible: hasPermission(role, 'reports.financial.read'),
+      group: 'operations',
+    },
+    {
+      label: 'Procurement & Stock',
+      to: '/procurement-inventory',
+      icon: PackageCheck,
+      visible: hasPermission(role, 'reports.operational.read') && role !== 'TRANSPORT_MANAGER',
+      group: 'operations',
+    },
+    {
+      label: 'Budget Control',
+      to: '/budget-control',
       icon: Sparkles,
-      visible: hasPermission(role, 'fees.read'),
+      visible: hasPermission(role, 'reports.financial.read'),
+      group: 'operations',
+    },
+    {
+      label: 'Transport & Fleet',
+      to: '/transport',
+      icon: Bus,
+      visible: hasPermission(role, 'reports.operational.read') || hasPermission(role, 'transport.manage'),
       group: 'operations',
     },
     {
@@ -87,8 +111,8 @@ export function Sidebar({
       group: 'operations',
     },
     {
-      label: role === 'SYSTEM_ADMIN' ? 'Workflow & System Console' : 'Workflow Monitor',
-      to: '/workflows',
+      label: 'Automation & Audit',
+      to: '/workflow-monitor',
       icon: Activity,
       visible: hasPermission(role, 'workflows.monitor'),
       group: 'governance',
@@ -110,9 +134,9 @@ export function Sidebar({
   ];
 
   const groups: Array<{ id: NavItem['group']; title: string }> = [
-    { id: 'overview', title: 'Executive & Ledger' },
-    { id: 'operations', title: 'Fee Operations' },
-    { id: 'governance', title: 'Governance & Audit' },
+    { id: 'overview', title: 'Executive & Fees' },
+    { id: 'operations', title: 'Finance & Campus Ops' },
+    { id: 'governance', title: 'Automation & Governance' },
   ];
 
   const sidebarContent = (
@@ -128,7 +152,7 @@ export function Sidebar({
               Gnanova <span className="text-[#C9A96E]">School OS</span>
             </p>
             <p className="text-[10px] uppercase tracking-[0.16em] text-slate-400">
-              Fee Intelligence
+              Operations ERP
             </p>
           </div>
         </div>
@@ -143,16 +167,16 @@ export function Sidebar({
       </div>
 
       {/* Navigation */}
-      <nav aria-label="Primary Navigation" className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
+      <nav aria-label="Primary Navigation" className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
         {groups.map((grp) => {
           const items = navItems.filter((i) => i.group === grp.id && i.visible);
           if (items.length === 0) return null;
           return (
             <div key={grp.id}>
-              <p className="mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#C9A96E]/80">
+              <p className="mb-1.5 px-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#C9A96E]/80">
                 {grp.title}
               </p>
-              <div className="space-y-1">
+              <div className="space-y-0.5">
                 {items.map((item) => {
                   const Icon = item.icon;
                   return (
@@ -162,7 +186,7 @@ export function Sidebar({
                       onClick={onCloseMobile}
                       className={({ isActive }) =>
                         cn(
-                          'group relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-xs font-medium transition-all',
+                          'group relative flex items-center gap-3 rounded-xl px-3 py-2 text-xs font-medium transition-all',
                           isActive
                             ? 'bg-[#07152B] text-white shadow-sm ring-1 ring-[#C9A96E]/35'
                             : 'text-slate-300 hover:bg-white/5 hover:text-white'
@@ -174,7 +198,7 @@ export function Sidebar({
                           {isActive && (
                             <span
                               aria-hidden="true"
-                              className="absolute bottom-2 left-0 top-2 w-1 rounded-r-full bg-[#C9A96E]"
+                              className="absolute bottom-1.5 left-0 top-1.5 w-1 rounded-r-full bg-[#C9A96E]"
                             />
                           )}
                           <Icon

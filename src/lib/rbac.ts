@@ -2,6 +2,7 @@ export type UserRole =
   | 'PRINCIPAL'
   | 'FINANCE_MANAGER'
   | 'SCHOOL_ADMIN'
+  | 'TRANSPORT_MANAGER'
   | 'SYSTEM_ADMIN';
 
 /**
@@ -54,7 +55,12 @@ export type LegacyCapability =
   | 'retry_workflow_run'
   | 'view_audit_trail';
 
-export type Capability = Permission | LegacyCapability;
+export type TransportCapability =
+  | 'transport.manage'
+  | 'maintenance.approve'
+  | 'maintenance.approve_high';
+
+export type Capability = Permission | LegacyCapability | TransportCapability;
 
 export interface PermissionContext {
   amount?: number;
@@ -153,6 +159,10 @@ export const ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<Permission>> = {
     'reminders.preview',
     'reports.operational.read',
   ]),
+  TRANSPORT_MANAGER: new Set<Permission>([
+    'reports.operational.read',
+    'audit.read',
+  ]),
   SYSTEM_ADMIN: new Set<Permission>([
     'audit.read', // Technical execution & exception logs only
     'workflows.monitor',
@@ -184,6 +194,9 @@ export function normalizeUserRole(raw?: string | null): UserRole {
   if (upper === 'SYSTEM_ADMIN' || upper === 'SYS_ADMIN' || upper === 'IT_ADMIN') {
     return 'SYSTEM_ADMIN';
   }
+  if (upper === 'TRANSPORT_MANAGER' || upper === 'TRANSPORT') {
+    return 'TRANSPORT_MANAGER';
+  }
   if (upper === 'SCHOOL_ADMIN' || upper === 'ADMINISTRATOR' || upper === 'ADMIN') {
     return 'SCHOOL_ADMIN';
   }
@@ -198,6 +211,8 @@ export function formatRoleLabel(role: UserRole): string {
       return 'FINANCE MANAGER';
     case 'SCHOOL_ADMIN':
       return 'SCHOOL ADMIN';
+    case 'TRANSPORT_MANAGER':
+      return 'TRANSPORT MANAGER';
     case 'SYSTEM_ADMIN':
       return 'SYSTEM ADMIN';
   }
@@ -219,6 +234,22 @@ export function hasPermission(
   capability: Capability,
   context?: PermissionContext
 ): boolean {
+  // Transport & Fleet operations: Principal and dedicated Transport Manager
+  if (capability === 'transport.manage') {
+    return role === 'PRINCIPAL' || role === 'TRANSPORT_MANAGER';
+  }
+
+  // Maintenance approvals separated from Transport Manager (Maker-Checker):
+  // Routine requests: Principal or Finance Manager; High-priority / >= ₹10,000: Principal only
+  if (capability === 'maintenance.approve') {
+    return role === 'PRINCIPAL' || role === 'FINANCE_MANAGER';
+  }
+
+  // High-priority / major cost maintenance approvals restricted strictly to Principal
+  if (capability === 'maintenance.approve_high') {
+    return role === 'PRINCIPAL';
+  }
+
   // Handle view-only Audit Trail access cleanly for both full & financial/technical scopes
   if (capability === 'view_audit_trail' || capability === 'audit.read') {
     return (
@@ -279,5 +310,6 @@ export function getPermissionsForRole(role: UserRole): Permission[] {
 
 export function getDefaultRouteForRole(role: UserRole): string {
   if (role === 'SYSTEM_ADMIN') return '/workflows';
+  if (role === 'TRANSPORT_MANAGER') return '/transport';
   return '/dashboard';
 }

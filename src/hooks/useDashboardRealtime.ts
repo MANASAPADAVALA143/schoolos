@@ -16,31 +16,24 @@ export function useDashboardRealtime(schoolId: string) {
         { event: '*', schema: 'public', table: 'fee_invoices' },
         () => {
           void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+          void queryClient.invalidateQueries({ queryKey: ['command-center'] });
+          void queryClient.invalidateQueries({ queryKey: ['fee-ledger'] });
           void queryClient.invalidateQueries({ queryKey: ['students'] });
           void queryClient.invalidateQueries({ queryKey: ['intelligence'] });
         }
       )
       .on(
         'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'payments',
-          filter: `school_id=eq.${schoolId}`,
-        },
+        { event: '*', schema: 'public', table: 'payments', filter: `school_id=eq.${schoolId}` },
         () => {
           void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+          void queryClient.invalidateQueries({ queryKey: ['command-center'] });
           void queryClient.invalidateQueries({ queryKey: ['student'] });
         }
       )
       .on(
         'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'reconciliations',
-          filter: `school_id=eq.${schoolId}`,
-        },
+        { event: '*', schema: 'public', table: 'reconciliations', filter: `school_id=eq.${schoolId}` },
         () => {
           void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
           void queryClient.invalidateQueries({ queryKey: ['reconciliation'] });
@@ -49,43 +42,49 @@ export function useDashboardRealtime(schoolId: string) {
       )
       .on(
         'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'reminders',
-          filter: `school_id=eq.${schoolId}`,
-        },
+        { event: '*', schema: 'public', table: 'system_alerts', filter: `school_id=eq.${schoolId}` },
         () => {
-          void queryClient.invalidateQueries({ queryKey: ['reminders'] });
-          void queryClient.invalidateQueries({ queryKey: ['exceptions-badge'] });
+          void queryClient.invalidateQueries({ queryKey: ['system-alerts'] });
         }
       )
       .on(
         'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'workflow_runs',
-          filter: `school_id=eq.${schoolId}`,
-        },
+        { event: '*', schema: 'public', table: 'vendor_invoices', filter: `school_id=eq.${schoolId}` },
+        () => {
+          void queryClient.invalidateQueries({ queryKey: ['vendor-payables'] });
+          void queryClient.invalidateQueries({ queryKey: ['command-center'] });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'budgets', filter: `school_id=eq.${schoolId}` },
+        () => {
+          void queryClient.invalidateQueries({ queryKey: ['budgets'] });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'vehicles', filter: `school_id=eq.${schoolId}` },
+        () => {
+          void queryClient.invalidateQueries({ queryKey: ['transport'] });
+          void queryClient.invalidateQueries({ queryKey: ['command-center'] });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'workflow_runs', filter: `school_id=eq.${schoolId}` },
         () => {
           void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+          void queryClient.invalidateQueries({ queryKey: ['command-center'] });
           void queryClient.invalidateQueries({ queryKey: ['workflow-runs'] });
         }
       )
       .on(
         'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'audit_logs',
-          filter: `school_id=eq.${schoolId}`,
-        },
+        { event: '*', schema: 'public', table: 'audit_logs', filter: `school_id=eq.${schoolId}` },
         () => {
           void queryClient.invalidateQueries({ queryKey: ['audit-logs'] });
           void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-          void queryClient.invalidateQueries({ queryKey: ['intelligence'] });
-          void queryClient.invalidateQueries({ queryKey: ['daily-reports-history'] });
         }
       )
       .subscribe();

@@ -13,7 +13,8 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { api } from '@/api/endpoints';
-import { useWorkflowPolling } from '@/hooks/useWorkflowPolling';
+import { operationsApi } from '@/api/operationsApi';
+import { useWorkflowRunTracker } from '@/hooks/useWorkflowRunTracker';
 import { formatDate, formatINR } from '@/lib/formatters';
 import { hasPermission } from '@/lib/rbac';
 import { useAppStore } from '@/store/appStore';
@@ -38,14 +39,9 @@ export function StudentProfilePage() {
     enabled: Boolean(id),
   });
 
-  useWorkflowPolling(reminderRunId, {
+  useWorkflowRunTracker(reminderRunId, {
     onSuccess: () => {
       setReminderRunId(null);
-      toast({
-        variant: 'success',
-        title: 'Reminder Prepared for Approval',
-        description: 'Opening Reminder Centre to review and approve.',
-      });
       navigate('/reminders');
     },
     onError: () => {
@@ -55,41 +51,23 @@ export function StudentProfilePage() {
 
   const reminderMutation = useMutation({
     mutationFn: () =>
-      api.previewReminders(
-        [student!.id],
+      operationsApi.dispatchWf03Reminders(
+        [student!.admissionNumber],
         { userId: user.id, userName: user.name, userRole: role, userEmail: user.email },
         schoolId
       ),
     onSuccess: (res) => {
-      if (res.created) {
-        const created = res.created[0];
-        if (created?.status === 'blocked') {
-          toast({
-            variant: 'error',
-            title: 'Reminder Blocked by Guardrails',
-            description: created.blockReason ?? 'Consent or contact validation failed.',
-          });
-        } else {
-          toast({
-            variant: 'success',
-            title: 'Reminder Prepared for Approval',
-            description: 'Opening Reminder Centre to review and approve.',
-          });
-        }
-        navigate('/reminders');
-        return;
-      }
       setReminderRunId(res.runId);
       toast({
         variant: 'info',
-        title: 'Generating Reminder Preview (WF04)',
-        description: 'Validating guardian consent and contact before staging...',
+        title: 'Dispatching Reminder (WF03)',
+        description: `Queued batch ${res.batchId} for ${student?.admissionNumber} via whatsapp_mock...`,
       });
     },
     onError: (err) => {
       toast({
         variant: 'error',
-        title: 'Unable to prepare reminder',
+        title: 'Unable to dispatch reminder',
         description: err instanceof Error ? err.message : 'Unknown error',
       });
     },

@@ -2,21 +2,34 @@ import type { WorkflowRun } from '@/api/types';
 import type { WorkflowRunRow } from '@/lib/supabase';
 
 const WORKFLOW_LABELS: Record<string, { code: WorkflowRun['workflowCode']; label: string }> = {
-  WF01_FEE_IMPORT: { code: 'WF01', label: 'Fee Data Import' },
-  WF02_PAYMENT_RECONCILIATION: { code: 'WF02', label: 'Bank Payment Reconciliation' },
-  WF03_OUTSTANDING_ANALYSIS: { code: 'WF03', label: 'Outstanding Fee Analysis' },
-  WF04_COLLECTION_REMINDER: { code: 'WF04', label: 'Collection Reminder' },
-  WF05_PAYMENT_UPDATE: { code: 'WF05', label: 'Payment Update' },
-  WF06_DAILY_REPORT: { code: 'WF06', label: 'Daily Collection Report' },
-  WF07_GLOBAL_ERROR_HANDLER: { code: 'WF07', label: 'Exception Management Scan' },
-  WF07_ERROR_HANDLER: { code: 'WF07', label: 'Exception Management' },
+  WF01: { code: 'WF01', label: 'Student & Fee Import' },
+  WF01_FEE_IMPORT: { code: 'WF01', label: 'Student & Fee Import' },
+  WF02: { code: 'WF02', label: 'Bank Statement Reconciliation' },
+  WF02_PAYMENT_RECONCILIATION: { code: 'WF02', label: 'Bank Statement Reconciliation' },
+  WF03: { code: 'WF03', label: 'Collection Reminder Dispatcher' },
+  WF03_OUTSTANDING_ANALYSIS: { code: 'WF03', label: 'Collection Reminder Dispatcher' },
+  WF04: { code: 'WF04', label: 'Vendor Invoice OCR & 3-Way Match' },
+  WF04_COLLECTION_REMINDER: { code: 'WF04', label: 'Vendor Invoice OCR & 3-Way Match' },
+  WF05: { code: 'WF05', label: 'Cross-Module Approval & Exception Router' },
+  WF05_PAYMENT_UPDATE: { code: 'WF05', label: 'Cross-Module Approval & Exception Router' },
+  WF06: { code: 'WF06', label: 'Daily Ageing, Fleet Expiry & Executive Digest' },
+  WF06_DAILY_REPORT: { code: 'WF06', label: 'Daily Ageing, Fleet Expiry & Executive Digest' },
+  WF07: { code: 'WF07', label: 'Global Error & Exception Watchdog' },
+  WF07_GLOBAL_ERROR_HANDLER: { code: 'WF07', label: 'Global Error & Exception Watchdog' },
+  WF07_ERROR_HANDLER: { code: 'WF07', label: 'Global Error & Exception Watchdog' },
+  WF08: { code: 'WF08', label: 'AI Reconciliation Categorizer' },
+  WF08_AI_RECONCILIATION: { code: 'WF08', label: 'AI Reconciliation Categorizer' },
 };
 
-export function extractWorkflowFailureInfo(resultPayload: Record<string, unknown> | null | undefined): {
+export function extractWorkflowFailureInfo(
+  resultPayload: Record<string, unknown> | null | undefined,
+  explicitError?: string | null
+): {
   error: string;
   failedNode: string | null;
 } {
   const err =
+    (typeof explicitError === 'string' && explicitError.trim()) ||
     (typeof resultPayload?.error === 'string' && resultPayload.error) ||
     (typeof resultPayload?.message === 'string' && resultPayload.message) ||
     'Workflow execution failed.';
@@ -27,48 +40,84 @@ export function extractWorkflowFailureInfo(resultPayload: Record<string, unknown
   return { error: err, failedNode };
 }
 
-function deriveWorkflowSummary(row: WorkflowRunRow): string {
-  const rp = row.result_payload;
-  if (row.status === 'PENDING') return 'Queued for n8n execution...';
-  if (row.status === 'RUNNING') return 'Executing in n8n...';
-  if (row.status === 'FAILED') {
-    const { error, failedNode } = extractWorkflowFailureInfo(rp);
+export function normalizeWorkflowStatus(
+  status?: string | null
+): { uiStatus: WorkflowRun['status']; rawStatus: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED' } {
+  const lower = (status ?? 'queued').toLowerCase();
+  if (lower === 'completed' || lower === 'succeeded' || lower === 'success') {
+    return { uiStatus: 'success', rawStatus: 'COMPLETED' };
+  }
+  if (lower === 'failed' || lower === 'error' || lower === 'timed_out') {
+    return { uiStatus: 'failed', rawStatus: 'FAILED' };
+  }
+  if (lower === 'running') {
+    return { uiStatus: 'running', rawStatus: 'RUNNING' };
+  }
+  return { uiStatus: 'running', rawStatus: 'PENDING' };
+}
+
+export function deriveWorkflowSummary(row: WorkflowRunRow): string {
+  const summaryObj = (row.output_summary ?? row.result_payload) as Record<string, unknown> | null;
+  const { uiStatus, rawStatus } = normalizeWorkflowStatus(row.status);
+  if (rawStatus === 'PENDING') return 'Queued for n8n execution...';
+  if (uiStatus === 'running') return 'Executing in n8n...';
+  if (uiStatus === 'failed') {
+    const { error, failedNode } = extractWorkflowFailureInfo(summaryObj, row.error_message);
     return failedNode ? `${failedNode}: ${error}` : error;
   }
-  if (rp) {
-    if (typeof rp.summary === 'string' && rp.summary) return rp.summary;
-    if (typeof rp.message === 'string' && rp.message) return rp.message;
-    if (typeof rp.executive_brief === 'string' && rp.executive_brief) {
-      return rp.executive_brief.slice(0, 140);
+  if (summaryObj) {
+    if (typeof summaryObj.summary === 'string' && summaryObj.summary) return summaryObj.summary;
+    if (typeof summaryObj.message === 'string' && summaryObj.message) return summaryObj.message;
+    const digest = summaryObj.executive_digest ?? summaryObj.digest_bullets;
+    if (Array.isArray(digest) && digest.length > 0) {
+      return String(digest[0]);
     }
-    if (typeof rp.ai_commentary === 'string' && rp.ai_commentary) {
-      return rp.ai_commentary.slice(0, 140);
+    if (typeof summaryObj.executive_brief === 'string' && summaryObj.executive_brief) {
+      return summaryObj.executive_brief.slice(0, 140);
+    }
+    if (summaryObj.sent_mock !== undefined) {
+      return `Sent: ${summaryObj.sent_mock ?? 0}, Skipped (no consent): ${summaryObj.skipped_no_consent ?? 0}, Cooldown: ${summaryObj.skipped_cooldown ?? 0}`;
+    }
+    if (summaryObj.categories && typeof summaryObj.categories === 'object') {
+      const cats = summaryObj.categories as Record<string, unknown>;
+      return `Exact: ${cats.EXACT_MATCH ?? 0}, Likely: ${cats.NEEDS_REVIEW_LIKELY_MATCH ?? 0}, Verify: ${cats.NEEDS_REVIEW_VERIFY_SENDER ?? 0}, High Risk: ${cats.NEEDS_REVIEW_HIGH_RISK ?? 0}, Unmatched: ${cats.UNMATCHED ?? 0}`;
     }
     if (
-      rp.inserted !== undefined ||
-      rp.updated !== undefined ||
-      rp.rejected !== undefined
+      summaryObj.inserted !== undefined ||
+      summaryObj.updated !== undefined ||
+      summaryObj.rejected !== undefined
     ) {
-      return `Inserted: ${rp.inserted ?? 0}, Updated: ${rp.updated ?? 0}, Rejected: ${rp.rejected ?? 0}`;
+      return `Inserted: ${summaryObj.inserted ?? 0}, Updated: ${summaryObj.updated ?? 0}, Rejected: ${summaryObj.rejected ?? 0}`;
     }
   }
   return 'Completed successfully.';
 }
 
 export function mapWorkflowRunRow(row: WorkflowRunRow): WorkflowRun {
-  const meta = WORKFLOW_LABELS[row.workflow_name];
-  const codeMatch = row.workflow_name.match(/^(WF0[1-7])/);
+  const rawName = row.workflow_code || row.workflow_name;
+  const meta = WORKFLOW_LABELS[rawName] ?? WORKFLOW_LABELS[row.workflow_name];
+  const codeMatch = rawName.match(/^(WF0[1-8])/);
   const code = (meta?.code ?? codeMatch?.[1] ?? 'WF01') as WorkflowRun['workflowCode'];
   const label = meta?.label ?? row.workflow_name;
 
-  const uiStatus: WorkflowRun['status'] =
-    row.status === 'COMPLETED'
-      ? 'success'
-      : row.status === 'FAILED'
-        ? 'failed'
-        : 'running';
+  const { uiStatus, rawStatus } = normalizeWorkflowStatus(row.status);
+  const outputObj = (row.output_summary ?? row.result_payload ?? null) as Record<string, unknown> | null;
+  const failure =
+    uiStatus === 'failed' ? extractWorkflowFailureInfo(outputObj, row.error_message) : null;
 
-  const failure = row.status === 'FAILED' ? extractWorkflowFailureInfo(row.result_payload) : null;
+  const startedAt = row.started_at || row.executed_at || new Date().toISOString();
+  const completedAt =
+    row.finished_at ??
+    row.completed_at ??
+    (uiStatus === 'success' || uiStatus === 'failed' ? startedAt : null);
+
+  let durationMs = row.duration_ms ?? null;
+  if (durationMs == null && startedAt && completedAt) {
+    const diff = new Date(completedAt).getTime() - new Date(startedAt).getTime();
+    if (Number.isFinite(diff) && diff >= 0) {
+      durationMs = diff;
+    }
+  }
 
   return {
     id: row.id,
@@ -76,13 +125,13 @@ export function mapWorkflowRunRow(row: WorkflowRunRow): WorkflowRun {
     workflowCode: code,
     workflowName: label,
     rawWorkflowName: row.workflow_name,
-    rawStatus: row.status,
+    rawStatus,
     status: uiStatus,
-    referenceId: row.id.slice(0, 8).toUpperCase(),
-    triggeredBy: row.triggered_by ?? 'System',
-    startedAt: row.executed_at,
-    completedAt: row.status === 'COMPLETED' || row.status === 'FAILED' ? row.executed_at : null,
-    durationMs: null,
+    referenceId: row.batch_id || row.idempotency_key || row.id.slice(0, 8).toUpperCase(),
+    triggeredBy: row.triggered_by ?? 'n8n Bridge',
+    startedAt,
+    completedAt,
+    durationMs,
     errorMessage: failure
       ? failure.failedNode
         ? `${failure.error} (Node: ${failure.failedNode})`
@@ -90,8 +139,9 @@ export function mapWorkflowRunRow(row: WorkflowRunRow): WorkflowRun {
       : null,
     summary: deriveWorkflowSummary(row),
     steps: [],
-    payload: row.payload ?? {},
-    resultPayload: row.result_payload ?? null,
-    executedAt: row.executed_at,
+    payload: (row.input_payload ?? row.payload ?? {}) as Record<string, unknown>,
+    resultPayload: outputObj,
+    outputSummary: outputObj,
+    executedAt: startedAt,
   };
 }

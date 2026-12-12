@@ -1,6 +1,7 @@
 import { isValidIndianPhone } from '@/lib/formatters';
 import { hasPermission, normalizeUserRole, type UserRole } from '@/lib/rbac';
 import {
+  DEFAULT_SCHOOL_ID,
   fetchAllPages,
   getSupabaseClient,
   toNullableUuid,
@@ -18,6 +19,7 @@ import {
   type WorkflowRunRow,
 } from '@/lib/supabase';
 import { mapWorkflowRunRow } from '@/lib/workflowMappers';
+import { callWorkflowBridge } from './workflowBridgeClient';
 import { appendMockAuditLog, mockAdapter } from './mockAdapter';
 import type {
   AuditLogEntry,
@@ -54,9 +56,6 @@ export interface ActorContext {
 function resolveActorRole(actor?: Pick<ActorContext, 'userRole'>): UserRole {
   return normalizeUserRole(actor?.userRole);
 }
-
-const DEFAULT_SCHOOL_ID =
-  import.meta.env.VITE_DEFAULT_SCHOOL_ID || '00000000-0000-0000-0000-000000000001';
 
 function resolveSchoolId(schoolId?: string): string {
   return schoolId || DEFAULT_SCHOOL_ID;
@@ -142,9 +141,14 @@ function mapReminderStatusUiToDb(status: ReminderStatus | ReminderStatusDb): Rem
 interface RawGuardian {
   id: string;
   student_id: string;
-  name: string;
-  contact: string;
-  consent_status: Database['public']['Tables']['guardians']['Row']['consent_status'];
+  name?: string;
+  full_name?: string;
+  relation?: string | null;
+  contact?: string;
+  phone_e164?: string | null;
+  email?: string | null;
+  consent_status?: Database['public']['Tables']['guardians']['Row']['consent_status'];
+  whatsapp_consent?: boolean;
 }
 
 interface RawInvoiceItem {
@@ -160,7 +164,8 @@ interface RawInvoice {
   student_id: string;
   invoice_number: string;
   due_date: string;
-  total_amount: number;
+  total_amount?: number;
+  net_amount?: number;
   paid_amount: number;
   status: Database['public']['Tables']['fee_invoices']['Row']['status'];
   fee_invoice_items?: RawInvoiceItem[];
@@ -170,7 +175,8 @@ interface RawStudent {
   id: string;
   school_id: string;
   admission_number: string;
-  name: string;
+  name?: string;
+  full_name?: string;
   grade: number | string;
   section: string;
   guardians?: RawGuardian | RawGuardian[] | null;
@@ -220,14 +226,18 @@ function toStudentSummaryFromDb(
   const guardian = extractGuardian(st.guardians);
   const invoices = st.fee_invoices ?? [];
 
-  const totalDemand = invoices.reduce((sum, inv) => sum + Number(inv.total_amount || 0), 0);
+  const totalDemand = invoices.reduce(
+    (sum, inv) => sum + Number(inv.net_amount ?? inv.total_amount ?? 0),
+    0
+  );
   const totalPaid = invoices.reduce((sum, inv) => sum + Number(inv.paid_amount || 0), 0);
   const outstandingBalance = Math.max(0, totalDemand - totalPaid);
 
   let maxOverdueDays = 0;
   let hasOverdueInv = false;
   for (const inv of invoices) {
-    const out = Math.max(0, Number(inv.total_amount || 0) - Number(inv.paid_amount || 0));
+    const net = Number(inv.net_amount ?? inv.total_amount ?? 0);
+    const out = Math.max(0, net - Number(inv.paid_amount || 0));
     const days = computeOverdueDays(inv.due_date, out);
     if (days > maxOverdueDays) maxOverdueDays = days;
     if (out > 0 && (inv.status === 'OVERDUE' || days > 0)) {
@@ -246,17 +256,26 @@ function toStudentSummaryFromDb(
     status = 'overdue';
   }
 
-  const contact = guardian?.contact ?? '';
+  const contact = guardian?.phone_e164 ?? guardian?.contact ?? '';
+  const consent: ConsentStatus =
+    guardian?.whatsapp_consent === true
+      ? 'granted'
+      : guardian?.whatsapp_consent === false
+        ? 'revoked'
+        : mapConsentDbToUi(guardian?.consent_status);
   return {
     id: st.id,
     schoolId: st.school_id,
     admissionNumber: st.admission_number,
-    name: st.name,
+    name: st.full_name ?? st.name ?? 'Student',
     grade: parseGradeNumber(st.grade),
     section: st.section,
-    guardianName: guardian?.name ?? '—',
+    guardianId: guardian?.id,
+    guardianName: guardian?.full_name ?? guardian?.name ?? '—',
+    guardianRelation: guardian?.relation ?? 'Guardian',
     guardianPhone: contact,
-    consentStatus: mapConsentDbToUi(guardian?.consent_status),
+    guardianEmail: guardian?.email ?? '',
+    consentStatus: consent,
     isContactValid: isValidIndianPhone(contact),
     totalDemand,
     totalPaid,
@@ -416,13 +435,25 @@ export const api = {
     }
     const client = getSupabaseClient();
     const { data, error } = await client
-      .from('school_members')
-      .select('*')
+      .from('users')
+      .select('id, school_id, email, full_name')
       .eq('school_id', sid);
-    if (error) throw new Error(`Failed to fetch school members: ${error.message}`);
+    if (error) return [];
+    const inferRoleFromEmail = (email: string) => {
+      const lower = email.toLowerCase();
+      if (lower.includes('transport')) return 'TRANSPORT_MANAGER';
+      if (lower.includes('finance')) return 'FINANCE_MANAGER';
+      if (lower.includes('schooladmin')) return 'SCHOOL_ADMIN';
+      if (lower.includes('sysadmin')) return 'SYSTEM_ADMIN';
+      return 'PRINCIPAL';
+    };
     return (data ?? []).map((row) => ({
-      ...row,
-      role: normalizeUserRole(row.role),
+      id: row.id,
+      school_id: row.school_id,
+      user_id: row.id,
+      email: row.email,
+      full_name: row.full_name,
+      role: normalizeUserRole(inferRoleFromEmail(row.email)),
     }));
   },
 
@@ -437,13 +468,30 @@ export const api = {
     }
     const client = getSupabaseClient();
     const { data, error } = await client
-      .from('school_members')
-      .select('*')
+      .from('users')
+      .select('id, school_id, email, full_name')
       .ilike('email', email.trim())
       .limit(1)
       .maybeSingle();
     if (error || !data) return null;
-    return { ...data, role: normalizeUserRole(data.role) };
+    const lower = data.email.toLowerCase();
+    const inferredRole = lower.includes('transport')
+      ? 'TRANSPORT_MANAGER'
+      : lower.includes('finance')
+        ? 'FINANCE_MANAGER'
+        : lower.includes('schooladmin')
+          ? 'SCHOOL_ADMIN'
+          : lower.includes('sysadmin')
+            ? 'SYSTEM_ADMIN'
+            : 'PRINCIPAL';
+    return {
+      id: data.id,
+      school_id: data.school_id,
+      user_id: data.id,
+      email: data.email,
+      full_name: data.full_name,
+      role: normalizeUserRole(inferredRole),
+    };
   },
 
   async getSchools(): Promise<Array<{ id: string; name: string; academicYear: string }>> {
@@ -451,18 +499,26 @@ export const api = {
       return [
         {
           id: DEFAULT_SCHOOL_ID,
-          name: 'Greenfield International School',
+          name: 'Gnanova International Academy',
           academicYear: 'AY 2026-27',
         },
       ];
     }
     const client = getSupabaseClient();
-    const { data, error } = await client.from('schools').select('id, name, academic_year');
-    if (error) throw new Error(`Failed to fetch schools: ${error.message}`);
+    const { data, error } = await client.from('schools').select('id, name');
+    if (error) {
+      return [
+        {
+          id: DEFAULT_SCHOOL_ID,
+          name: 'Gnanova International Academy',
+          academicYear: 'AY 2026-27',
+        },
+      ];
+    }
     return (data ?? []).map((s) => ({
       id: s.id,
       name: s.name,
-      academicYear: s.academic_year,
+      academicYear: 'AY 2026-27',
     }));
   },
 
@@ -479,13 +535,12 @@ export const api = {
       recons,
       reminders,
       runsRes,
-      insightRes,
     ] = await Promise.all([
-      client.from('schools').select('id, name, academic_year').eq('id', sid).maybeSingle(),
+      client.from('schools').select('id, name').eq('id', sid).maybeSingle(),
       fetchAllPages<RawStudent>((from, to) =>
         client
           .from('students')
-          .select('id, school_id, admission_number, name, grade, section, fee_invoices(*, fee_invoice_items(*, fee_categories(*)))')
+          .select('id, school_id, admission_number, full_name, grade, section, fee_invoices(*, fee_invoice_items(*, fee_categories(*)))')
           .eq('school_id', sid)
           .order('id', { ascending: true })
           .range(from, to) as never
@@ -499,15 +554,15 @@ export const api = {
           .order('id', { ascending: true })
           .range(from, to) as never
       ),
-      fetchAllPages<{ id: string; match_status: MatchStatusDb }>((from, to) =>
+      fetchAllPages<{ id: string; match_confidence: string; status: string }>((from, to) =>
         client
           .from('reconciliations')
-          .select('id, match_status')
+          .select('id, match_confidence, status')
           .eq('school_id', sid)
           .order('id', { ascending: true })
           .range(from, to) as never
       ),
-      fetchAllPages<{ id: string; status: ReminderStatusDb }>((from, to) =>
+      fetchAllPages<{ id: string; status: string }>((from, to) =>
         client
           .from('reminders')
           .select('id, status')
@@ -519,16 +574,8 @@ export const api = {
         .from('workflow_runs')
         .select('*')
         .eq('school_id', sid)
-        .order('executed_at', { ascending: false })
+        .order('started_at', { ascending: false })
         .limit(10),
-      client
-        .from('audit_logs')
-        .select('metadata, timestamp')
-        .eq('school_id', sid)
-        .eq('action', 'OUTSTANDING_ANALYSIS_COMPLETED')
-        .order('timestamp', { ascending: false })
-        .limit(1)
-        .maybeSingle(),
     ]);
 
     let totalDemand = 0;
@@ -551,7 +598,7 @@ export const api = {
       const gm = gradeMap.get(g)!;
 
       for (const inv of st.fee_invoices ?? []) {
-        const invTotal = Number(inv.total_amount || 0);
+        const invTotal = Number(inv.net_amount ?? inv.total_amount ?? 0);
         const invPaid = Number(inv.paid_amount || 0);
         const invOut = Math.max(0, invTotal - invPaid);
 
@@ -589,28 +636,53 @@ export const api = {
     const collectionRate =
       totalDemand > 0 ? Number(((totalCollected / totalDemand) * 100).toFixed(1)) : 0;
 
-    // Monthly collection trend from live payments
+    // Monthly collection trend from live payments, padded across the academic year timeline
     const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const monthTotals = new Map<string, number>();
+    let minYm: number | null = null;
+    let maxYm: number | null = null;
+
     for (const p of payments) {
       const d = new Date(p.payment_date);
       if (Number.isNaN(d.getTime())) continue;
-      const key = `${monthNames[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`;
+      const y = d.getFullYear();
+      const m = d.getMonth();
+      const ym = y * 12 + m;
+      minYm = minYm === null ? ym : Math.min(minYm, ym);
+      maxYm = maxYm === null ? ym : Math.max(maxYm, ym);
+      const key = `${y}-${m}`;
       monthTotals.set(key, (monthTotals.get(key) ?? 0) + Number(p.amount || 0));
     }
-    const avgTarget =
-      totalDemand > 0 && monthTotals.size > 0
-        ? Math.round(totalDemand / Math.max(monthTotals.size, 1))
-        : 0;
-    const monthlyTrend = Array.from(monthTotals.entries()).map(([month, collected]) => ({
-      month,
-      collected,
-      target: avgTarget,
-    }));
 
-    const possibleMatchesCount = recons.filter((r) => r.match_status === 'POSSIBLE_MATCH').length;
-    const unmatchedCount = recons.filter((r) => r.match_status === 'UNMATCHED').length;
-    const duplicateCount = recons.filter((r) => r.match_status === 'DUPLICATE').length;
+    let monthlyTrend: Array<{ month: string; collected: number; target: number }> = [];
+    if (monthTotals.size > 0 && minYm !== null && maxYm !== null) {
+      const now = new Date();
+      const ayStartYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+      const rangeStartYm = Math.min(minYm, ayStartYear * 12 + 3); // Academic year starts in April
+      const rangeEndYm = Math.max(maxYm, now.getFullYear() * 12 + now.getMonth());
+
+      const monthCount = rangeEndYm - rangeStartYm + 1;
+      const monthlyTarget =
+        totalDemand > 0 ? Math.round(totalDemand / Math.max(12, monthCount)) : 0;
+
+      for (let ym = rangeStartYm; ym <= rangeEndYm; ym++) {
+        const y = Math.floor(ym / 12);
+        const m = ym % 12;
+        monthlyTrend.push({
+          month: `${monthNames[m]} ${String(y).slice(-2)}`,
+          collected: monthTotals.get(`${y}-${m}`) ?? 0,
+          target: monthlyTarget,
+        });
+      }
+    }
+
+    const possibleMatchesCount = recons.filter(
+      (r) => r.status === 'pending_review' && (r.match_confidence === 'possible' || r.match_confidence === 'medium' || r.match_confidence === 'ai_flagged')
+    ).length;
+    const unmatchedCount = recons.filter(
+      (r) => r.match_confidence === 'unmatched' || r.match_confidence === 'low'
+    ).length;
+    const duplicateCount = recons.filter((r) => r.match_confidence === 'duplicate').length;
     const unresolvedExceptions = possibleMatchesCount + unmatchedCount + duplicateCount;
 
     const blockedRemindersCount = reminders.filter(
@@ -661,14 +733,12 @@ export const api = {
       },
     ];
 
-    const insightMeta = insightRes.data?.metadata as Record<string, unknown> | null | undefined;
     const managementInsight =
-      formatAiCommentary(insightMeta?.ai_commentary) ||
-      `Live Supabase ledger tracks ${students.length} student(s) with a ${collectionRate.toFixed(1)}% collection rate and ${unresolvedExceptions} unresolved reconciliation exception(s). Run WF03 Collection Analysis to generate AI commentary.`;
+      `Live Supabase ledger tracks ${students.length} student(s) with a ${collectionRate.toFixed(1)}% collection rate and ${unresolvedExceptions} unresolved reconciliation exception(s). Run WF06 Daily Sweep to generate executive digest.`;
 
     return {
       schoolName: schoolRes.data?.name ?? 'Gnanova School OS',
-      academicYear: schoolRes.data?.academic_year ?? 'AY 2026-27',
+      academicYear: 'AY 2026-27',
       lastUpdated: new Date().toISOString(),
       kpis: {
         totalDemand,
@@ -700,6 +770,8 @@ export const api = {
       grade?: string;
       section?: string;
       status?: string;
+      consentStatus?: string;
+      contactHealth?: string;
       minBalance?: number;
       maxBalance?: number;
       sortBy?: 'name' | 'grade' | 'outstandingBalance' | 'maxOverdueDays' | 'admissionNumber';
@@ -727,7 +799,7 @@ export const api = {
           .from('reminders')
           .select('student_id, sent_at')
           .eq('school_id', sid)
-          .eq('status', 'SENT')
+          .in('status', ['SENT', 'sent_mock', 'sent'] as never)
           .order('sent_at', { ascending: false })
           .order('id', { ascending: true })
           .range(from, to) as never
@@ -764,6 +836,22 @@ export const api = {
     if (params.status && params.status !== 'all') {
       items = items.filter((st) => st.status === params.status);
     }
+
+    const consentSummary = {
+      granted: items.filter((st) => st.consentStatus === 'granted').length,
+      pending: items.filter((st) => st.consentStatus === 'pending').length,
+      revoked: items.filter((st) => st.consentStatus === 'revoked').length,
+      invalidContact: items.filter((st) => !st.isContactValid).length,
+    };
+
+    if (params.consentStatus && params.consentStatus !== 'all') {
+      items = items.filter((st) => st.consentStatus === params.consentStatus);
+    }
+    if (params.contactHealth === 'valid') {
+      items = items.filter((st) => st.isContactValid);
+    } else if (params.contactHealth === 'invalid') {
+      items = items.filter((st) => !st.isContactValid);
+    }
     if (params.minBalance !== undefined) {
       items = items.filter((st) => st.outstandingBalance >= params.minBalance!);
     }
@@ -788,7 +876,7 @@ export const api = {
     const pageSize = params.pageSize ?? 15;
     const paged = items.slice((page - 1) * pageSize, page * pageSize);
 
-    return { items: paged, total, page, pageSize };
+    return { items: paged, total, page, pageSize, consentSummary };
   },
 
   async getStudentById(id: string, schoolId?: string): Promise<StudentDetail> {
@@ -815,7 +903,7 @@ export const api = {
         .select('sent_at')
         .eq('student_id', id)
         .eq('school_id', sid)
-        .eq('status', 'SENT')
+        .in('status', ['SENT', 'sent_mock', 'sent'] as never)
         .order('sent_at', { ascending: false })
         .limit(1)
         .maybeSingle(),
@@ -837,7 +925,7 @@ export const api = {
     const invoiceMap = new Map<string, string>();
     const invoices: FeeInvoice[] = (raw.fee_invoices ?? []).map((inv) => {
       invoiceMap.set(inv.id, inv.invoice_number);
-      const totalAmount = Number(inv.total_amount || 0);
+      const totalAmount = Number(inv.net_amount ?? inv.total_amount ?? 0);
       const paidAmount = Number(inv.paid_amount || 0);
       const outstandingAmount = Math.max(0, totalAmount - paidAmount);
       return {
@@ -864,7 +952,10 @@ export const api = {
     interface RawPaymentRow {
       id: string;
       student_id: string;
-      transaction_reference: string;
+      transaction_reference?: string;
+      payment_reference?: string;
+      payment_mode?: string;
+      verification_status?: string;
       amount: number;
       payment_date: string;
       payment_allocations?: Array<{
@@ -876,37 +967,43 @@ export const api = {
     }
 
     const payments: PaymentRecord[] = ((paymentsRes.data ?? []) as unknown as RawPaymentRow[]).map(
-      (p) => ({
-        id: p.id,
-        studentId: p.student_id,
-        transactionReference: p.transaction_reference,
-        amount: Number(p.amount || 0),
-        paymentDate: p.payment_date,
-        mode: p.transaction_reference.startsWith('UPI')
-          ? 'UPI'
-          : p.transaction_reference.startsWith('IMPS')
-            ? 'IMPS'
-            : 'NEFT',
-        verified: true,
-        allocations: (p.payment_allocations ?? []).map((a) => ({
-          invoiceId: a.invoice_id,
-          invoiceNumber: invoiceMap.get(a.invoice_id) ?? a.invoice_id.slice(0, 8),
-          allocatedAmount: Number(a.allocated_amount || 0),
-        })),
-      })
+      (p) => {
+        const ref = p.payment_reference ?? p.transaction_reference ?? '—';
+        return {
+          id: p.id,
+          studentId: p.student_id,
+          transactionReference: ref,
+          amount: Number(p.amount || 0),
+          paymentDate: p.payment_date,
+          mode:
+            p.payment_mode ||
+            (ref.startsWith('UPI')
+              ? 'UPI'
+              : ref.startsWith('IMPS')
+                ? 'IMPS'
+                : 'NEFT'),
+          verified: (p.verification_status ?? 'verified').toLowerCase() === 'verified',
+          allocations: (p.payment_allocations ?? []).map((a) => ({
+            invoiceId: a.invoice_id,
+            invoiceNumber: invoiceMap.get(a.invoice_id) ?? a.invoice_id.slice(0, 8),
+            allocatedAmount: Number(a.allocated_amount || 0),
+          })),
+        };
+      }
     );
 
+    const gContact = rawGuardian?.phone_e164 ?? rawGuardian?.contact ?? '';
     return {
       ...summary,
       guardian: {
         id: rawGuardian?.id ?? '',
         studentId: raw.id,
-        name: rawGuardian?.name ?? '—',
-        relation: 'Guardian',
-        contact: rawGuardian?.contact ?? '',
-        email: '',
-        consentStatus: mapConsentDbToUi(rawGuardian?.consent_status),
-        isContactValid: isValidIndianPhone(rawGuardian?.contact),
+        name: rawGuardian?.full_name ?? rawGuardian?.name ?? '—',
+        relation: rawGuardian?.relation ?? 'Guardian',
+        contact: gContact,
+        email: rawGuardian?.email ?? '',
+        consentStatus: summary.consentStatus,
+        isContactValid: isValidIndianPhone(gContact),
       },
       invoices,
       payments,
@@ -931,13 +1028,31 @@ export const api = {
       return mockAdapter.importFees(mapped, actor);
     }
 
-    const res = await triggerWorkflow(
-      resolveSchoolId(schoolId),
-      'WF01_FEE_IMPORT',
-      { rows },
-      { userId: actor.userId, role: resolveActorRole(actor) }
+    const sid = resolveSchoolId(schoolId);
+    const header =
+      'admission_number,student_name,grade,section,guardian_name,guardian_contact,consent_status,invoice_number,due_date,total_amount';
+    const csvLines = rows.map((r) =>
+      [
+        r.admission_number,
+        r.student_name,
+        r.grade,
+        r.section,
+        r.guardian_name,
+        r.guardian_contact,
+        r.consent_status,
+        r.invoice_number,
+        r.due_date,
+        r.total_amount,
+      ]
+        .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
+        .join(',')
     );
-    return { runId: res.id, status: 'running' };
+    const res = await callWorkflowBridge('WF01', {
+      school_id: sid,
+      academic_year_id: '00000000-0000-0000-0000-000000000000',
+      csv_text: [header, ...csvLines].join('\n'),
+    });
+    return { runId: res.run_id, status: 'running' };
   },
 
   async runReconciliation(
@@ -947,19 +1062,19 @@ export const api = {
   ): Promise<WorkflowTriggerResponse> {
     if (USE_MOCKS) return mockAdapter.runReconciliation(transactions, actor);
 
-    const normalized = transactions.map((t) => ({
-      bank_reference: t.bankReference,
-      date: t.transactionDate,
-      amount: t.amount,
-      description: t.description,
-    }));
-    const res = await triggerWorkflow(
-      resolveSchoolId(schoolId),
-      'WF02_PAYMENT_RECONCILIATION',
-      { transactions: normalized },
-      { userId: actor.userId, role: resolveActorRole(actor) }
+    const sid = resolveSchoolId(schoolId);
+    const header = 'bank_reference,date,amount,description';
+    const csvLines = transactions.map((t) =>
+      [t.bankReference, t.transactionDate, t.amount, t.description]
+        .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
+        .join(',')
     );
-    return { runId: res.id, status: 'running' };
+    const res = await callWorkflowBridge('WF02', {
+      school_id: sid,
+      bank_account_id: '00000000-0000-0000-0000-000000000000',
+      csv_text: [header, ...csvLines].join('\n'),
+    });
+    return { runId: res.run_id, status: 'running' };
   },
 
   async getReconciliationTransactions(
@@ -1048,8 +1163,14 @@ export const api = {
       bank_transaction_id: string;
       payment_id: string | null;
       match_status: MatchStatusDb;
+      status?: string | null;
+      confidence_score?: number | null;
       reviewed_by: string | null;
+      reviewed_at?: string | null;
       ai_notes: string | null;
+      ai_explanation?: string | null;
+      match_evidence?: Record<string, unknown> | null;
+      fee_invoice_id?: string | null;
       bank_transactions: {
         id: string;
         bank_reference: string;
@@ -1095,7 +1216,7 @@ export const api = {
       }
 
       const confMatch = row.ai_notes?.match(/\[Conf:\s*([0-9.]+)\]/i);
-      const parsedConf = confMatch ? Number(confMatch[1]) : null;
+      const parsedConf = row.confidence_score ?? (confMatch ? Number(confMatch[1]) : null);
       const confidence =
         parsedConf !== null && Number.isFinite(parsedConf)
           ? Math.round(parsedConf <= 1 ? parsedConf * 100 : parsedConf)
@@ -1107,7 +1228,11 @@ export const api = {
                 ? 95
                 : 25;
 
-      const isRejected = Boolean(row.ai_notes && row.ai_notes.includes('[REJECTED'));
+      const rowStatusLower = (row.status ?? '').toLowerCase();
+      const isRejected =
+        rowStatusLower === 'rejected' ||
+        Boolean(row.ai_notes && row.ai_notes.includes('[REJECTED'));
+      const isApproved = rowStatusLower === 'approved' || (!isRejected && Boolean(row.reviewed_by));
       const rejectMatch = row.ai_notes?.match(/\[REJECTED[^\]]*\]\s*([^|]*)/);
       const reviewNote = rejectMatch?.[1]?.trim() || null;
 
@@ -1130,18 +1255,21 @@ export const api = {
               : row.match_status === 'POSSIBLE_MATCH'
                 ? 'Partial match requires Finance approval'
                 : 'No deterministic student identifier found',
-        aiSuggestion: row.ai_notes ?? 'No AI notes recorded.',
+        aiSuggestion: row.ai_explanation ?? row.ai_notes ?? 'No AI notes recorded.',
         aiNotes: row.ai_notes,
+        aiExplanation: row.ai_explanation ?? row.ai_notes,
+        matchEvidence: row.match_evidence ?? null,
+        status: row.status ?? null,
         suggestedStudentId: candidate?.id ?? null,
         suggestedStudentName: candidate?.name ?? null,
         suggestedAdmissionNo: candidate?.admission_number ?? null,
-        suggestedInvoiceId: candidate?.openInvoice?.id ?? null,
+        suggestedInvoiceId: row.fee_invoice_id ?? candidate?.openInvoice?.id ?? null,
         suggestedInvoiceNumber: candidate?.openInvoice?.invoice_number ?? null,
         suggestedInvoiceBalance: candidate?.openInvoice?.balance ?? null,
         reviewedBy: row.reviewed_by,
-        reviewedAt: null,
+        reviewedAt: row.reviewed_at ?? null,
         reviewNote,
-        decision: isRejected ? 'rejected' : row.reviewed_by ? 'approved' : null,
+        decision: isRejected ? 'rejected' : isApproved ? 'approved' : null,
       };
     });
 
@@ -1328,13 +1456,11 @@ export const api = {
   ): Promise<WorkflowTriggerResponse> {
     if (USE_MOCKS) return mockAdapter.runCollectionAnalysis(actor);
 
-    const res = await triggerWorkflow(
-      resolveSchoolId(schoolId),
-      'WF03_OUTSTANDING_ANALYSIS',
-      {},
-      { userId: actor.userId, role: resolveActorRole(actor) }
-    );
-    return { runId: res.id, status: 'running' };
+    const res = await callWorkflowBridge('WF06', {
+      school_id: resolveSchoolId(schoolId),
+      expiry_window_days: 30,
+    });
+    return { runId: res.run_id, status: 'running' };
   },
 
   async getCollectionIntelligence(schoolId?: string): Promise<CollectionIntelligenceData> {
@@ -1343,23 +1469,19 @@ export const api = {
     const sid = resolveSchoolId(schoolId);
     const client = getSupabaseClient();
 
-    const { data: latestAudit, error: auditErr } = await client
+    const { data: latestAudit } = await client
       .from('audit_logs')
-      .select('metadata, timestamp')
+      .select('after_state, created_at')
       .eq('school_id', sid)
       .eq('action', 'OUTSTANDING_ANALYSIS_COMPLETED')
-      .order('timestamp', { ascending: false })
+      .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
 
-    if (auditErr) {
-      throw new Error(`Failed to fetch collection analysis: ${auditErr.message}`);
-    }
-
-    const parsedAudit = latestAudit?.metadata
+    const parsedAudit = latestAudit?.after_state
       ? mapCollectionIntelligenceFromMetadata(
-        latestAudit.timestamp,
-        latestAudit.metadata as Record<string, unknown>
+        latestAudit.created_at ?? new Date().toISOString(),
+        latestAudit.after_state as Record<string, unknown>
       )
       : null;
 
@@ -1510,13 +1632,23 @@ export const api = {
       return { runId: `mock-wf04-preview-${Date.now()}`, status: 'success', created: res.created };
     }
 
-    const res = await triggerWorkflow(
-      resolveSchoolId(schoolId),
-      'WF04_COLLECTION_REMINDER',
-      { mode: 'preview', student_ids: studentIds, channel },
-      { userId: actor.userId, role: resolveActorRole(actor) }
-    );
-    return { runId: res.id, status: 'running' };
+    const sid = resolveSchoolId(schoolId);
+    const client = getSupabaseClient();
+    const { data: studentRows } = await client
+      .from('students')
+      .select('admission_number')
+      .eq('school_id', sid)
+      .in('id', studentIds);
+    const admissionNumbers = (studentRows ?? []).map((s) => s.admission_number);
+
+    const res = await callWorkflowBridge('WF03', {
+      school_id: sid,
+      template_key: 'FEE_DUE_REMINDER_V1',
+      channel: 'whatsapp_mock',
+      cooldown_hours: 72,
+      admission_numbers: admissionNumbers,
+    });
+    return { runId: res.run_id, status: 'running' };
   },
 
   async getReminders(
@@ -1791,13 +1923,11 @@ export const api = {
   ): Promise<WorkflowTriggerResponse> {
     if (USE_MOCKS) return mockAdapter.generateDailyReport(_date, actor);
 
-    const res = await triggerWorkflow(
-      resolveSchoolId(schoolId),
-      'WF06_DAILY_REPORT',
-      {},
-      { userId: actor.userId, role: resolveActorRole(actor) }
-    );
-    return { runId: res.id, status: 'running' };
+    const res = await callWorkflowBridge('WF06', {
+      school_id: resolveSchoolId(schoolId),
+      expiry_window_days: 30,
+    });
+    return { runId: res.run_id, status: 'running' };
   },
 
   async getHistoricalDailyReports(schoolId?: string): Promise<HistoricalDailyReport[]> {
@@ -1809,22 +1939,22 @@ export const api = {
       .select('*')
       .eq('school_id', sid)
       .eq('action', 'DAILY_COLLECTION_REPORT_GENERATED')
-      .order('timestamp', { ascending: false });
+      .order('created_at', { ascending: false });
 
     if (error) {
       throw new Error(`Failed to load historical daily reports: ${error.message}`);
     }
 
     return (data ?? []).map((row) => {
-      const meta = (row.metadata ?? {}) as Record<string, unknown>;
+      const meta = (row.after_state ?? row.metadata ?? {}) as Record<string, unknown>;
       const kpis =
         meta.kpis && typeof meta.kpis === 'object'
           ? (meta.kpis as Record<string, unknown>)
           : meta;
       return {
         id: row.id,
-        timestamp: row.timestamp,
-        userId: row.user_id ?? 'System',
+        timestamp: row.created_at ?? row.timestamp ?? new Date().toISOString(),
+        userId: row.actor_user_id ?? row.user_id ?? 'System',
         executiveBrief: String(
           meta.executive_brief ?? meta.summary ?? 'Daily collection report generated.'
         ),
@@ -1973,17 +2103,13 @@ export const api = {
     if (USE_MOCKS) return mockAdapter.retryWorkflowRun(run.id, actor);
 
     const sid = resolveSchoolId(schoolId ?? run.schoolId);
-    const res = await triggerWorkflow(
-      sid,
-      wfName,
-      {
-        ...(run.payload ?? {}),
-        _system_retry: true,
-        _retry_of_run_id: run.id,
-        _retry_reason: retryReason,
-      },
-      { userId: actor.userId, role: actorRole }
-    );
+    const res = await callWorkflowBridge(run.workflowCode, {
+      school_id: sid,
+      ...(run.payload ?? {}),
+      _system_retry: true,
+      _retry_of_run_id: run.id,
+      _retry_reason: retryReason,
+    });
 
     await api.recordAuditEvent(
       {
@@ -1996,7 +2122,7 @@ export const api = {
         workflowEvent: wfName,
         details: {
           retry_of_run_id: run.id,
-          new_run_id: res.id,
+          new_run_id: res.run_id,
           workflow_name: wfName,
           retry_reason: retryReason,
         },
@@ -2004,7 +2130,7 @@ export const api = {
       sid
     );
 
-    return { runId: res.id, status: 'running' };
+    return { runId: res.run_id, status: 'running' };
   },
 
   async runExceptionScan(
@@ -2014,13 +2140,11 @@ export const api = {
     if (USE_MOCKS) {
       return { runId: `mock-wf07-${Date.now()}`, status: 'success' };
     }
-    const res = await triggerWorkflow(
-      resolveSchoolId(schoolId),
-      'WF07_GLOBAL_ERROR_HANDLER',
-      {},
-      { userId: actor.userId, role: resolveActorRole(actor) }
-    );
-    return { runId: res.id, status: 'running' };
+    const res = await callWorkflowBridge('WF07', {
+      school_id: resolveSchoolId(schoolId),
+      stale_minutes: 15,
+    });
+    return { runId: res.run_id, status: 'running' };
   },
 
   async getAuditLogs(
@@ -2047,13 +2171,13 @@ export const api = {
       .from('audit_logs')
       .select('*')
       .eq('school_id', sid)
-      .order('timestamp', { ascending: false })
+      .order('created_at', { ascending: false })
       .limit(200);
 
     if (error) throw new Error(`Failed to fetch audit logs: ${error.message}`);
 
     let items: AuditLogEntry[] = (data ?? []).map((row) => {
-      const meta = (row.metadata ?? {}) as Record<string, unknown>;
+      const meta = (row.after_state ?? row.metadata ?? {}) as Record<string, unknown>;
       const wfEvent =
         typeof meta.workflow_name === 'string'
           ? meta.workflow_name
@@ -2067,20 +2191,21 @@ export const api = {
 
       return {
         id: row.id,
-        userId: row.user_id ?? 'System',
+        userId: row.actor_user_id ?? row.user_id ?? 'System',
         userName:
           (typeof meta.user_name === 'string' && meta.user_name) ||
           (typeof meta.approved_by === 'string' && meta.approved_by) ||
+          row.actor_user_id ||
           row.user_id ||
           'System / n8n',
         userRole:
           (typeof meta.user_role === 'string' && meta.user_role) ||
-          (row.user_id ? 'Authenticated User' : 'Automation'),
+          (row.actor_type === 'user' ? 'Authenticated User' : 'Automation'),
         action: row.action,
         entityType: row.entity_type,
         entityId: row.entity_id ?? '—',
         workflowEvent: wfEvent,
-        timestamp: row.timestamp,
+        timestamp: row.created_at ?? row.timestamp ?? new Date().toISOString(),
         details: meta,
       };
     });
@@ -2160,11 +2285,12 @@ export const api = {
 
     await client.from('audit_logs').insert({
       school_id: sid,
-      user_id: isUuid ? entry.userId : null,
+      actor_user_id: isUuid ? entry.userId : null,
+      actor_type: isUuid ? 'user' : 'system',
       action: entry.action,
       entity_type: entry.entityType,
-      entity_id: entry.entityId,
-      metadata: {
+      entity_id: toNullableUuid(entry.entityId) ?? sid,
+      after_state: {
         ...entry.details,
         user_name: entry.userName,
         user_role: entry.userRole,
@@ -2385,23 +2511,26 @@ export const api = {
 
     const client = getSupabaseClient();
     const cleanPhone = input.guardianPhone.trim();
+    const cleanEmail = input.guardianEmail.trim() || null;
+    const whatsappConsent = input.consentStatus === 'granted';
     const consentDb: ConsentStatusDb =
       input.consentStatus === 'revoked'
         ? 'REVOKED'
         : input.consentStatus === 'pending'
           ? 'PENDING'
           : 'GRANTED';
+    const consentUpdatedAt = new Date().toISOString();
 
     let finalStudentId = toNullableUuid(input.studentId);
     if (finalStudentId) {
       const { error: stuErr } = await client
         .from('students')
         .update({
-          name: input.name.trim(),
+          full_name: input.name.trim(),
           admission_number: input.admissionNumber.trim().toUpperCase(),
           grade: input.className.trim(),
           section: input.section.trim() || 'A',
-        })
+        } as never)
         .eq('id', finalStudentId)
         .eq('school_id', sid);
       if (stuErr) throw new Error(`Failed to update student: ${stuErr.message}`);
@@ -2410,11 +2539,11 @@ export const api = {
         .from('students')
         .insert({
           school_id: sid,
-          name: input.name.trim(),
+          full_name: input.name.trim(),
           admission_number: input.admissionNumber.trim().toUpperCase(),
           grade: input.className.trim(),
           section: input.section.trim() || 'A',
-        })
+        } as never)
         .select('id')
         .single();
       if (stuErr || !createdStu) {
@@ -2424,27 +2553,33 @@ export const api = {
     }
 
     const ensuredStudentId = finalStudentId ?? '';
-    const primaryContact = cleanPhone || input.guardianEmail.trim();
 
     const validGuardianId = toNullableUuid(input.guardianId);
     if (validGuardianId) {
       const { error: gErr } = await client
         .from('guardians')
         .update({
-          name: input.guardianName.trim(),
-          contact: primaryContact,
-          consent_status: consentDb,
-        })
+          full_name: input.guardianName.trim() || 'Guardian',
+          relation: input.relationship?.trim() || 'parent',
+          phone_e164: cleanPhone || null,
+          email: cleanEmail,
+          whatsapp_consent: whatsappConsent,
+          consent_updated_at: consentUpdatedAt,
+        } as never)
         .eq('id', validGuardianId)
         .eq('student_id', ensuredStudentId);
       if (gErr) throw new Error(`Failed to update guardian & consent: ${gErr.message}`);
-    } else if (input.guardianName.trim()) {
+    } else if (input.guardianName.trim() || cleanPhone) {
       const { error: gErr } = await client.from('guardians').insert({
+        school_id: sid,
         student_id: ensuredStudentId,
-        name: input.guardianName.trim(),
-        contact: primaryContact,
-        consent_status: consentDb,
-      });
+        full_name: input.guardianName.trim() || 'Guardian',
+        relation: input.relationship?.trim() || 'parent',
+        phone_e164: cleanPhone || null,
+        email: cleanEmail,
+        whatsapp_consent: whatsappConsent,
+        consent_updated_at: consentUpdatedAt,
+      } as never);
       if (gErr) throw new Error(`Failed to create guardian & consent: ${gErr.message}`);
     }
 

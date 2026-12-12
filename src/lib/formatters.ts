@@ -1,9 +1,3 @@
-const inrFormatter = new Intl.NumberFormat('en-IN', {
-  style: 'currency',
-  currency: 'INR',
-  maximumFractionDigits: 0,
-});
-
 const inrDecimalFormatter = new Intl.NumberFormat('en-IN', {
   style: 'currency',
   currency: 'INR',
@@ -11,27 +5,95 @@ const inrDecimalFormatter = new Intl.NumberFormat('en-IN', {
   maximumFractionDigits: 2,
 });
 
-export function formatINR(amount: number, withDecimals = false): string {
-  if (!Number.isFinite(amount)) return '₹0';
-  return withDecimals ? inrDecimalFormatter.format(amount) : inrFormatter.format(Math.round(amount));
+/**
+ * Converts an INR decimal value or numeric string into integer paise (NUMERIC(14,2) safe)
+ * to avoid IEEE-754 floating-point drift in browser financial calculations.
+ */
+export function toPaise(value: number | string | null | undefined): number {
+  if (value === null || value === undefined || value === '') return 0;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return 0;
+    return Math.round(value * 100);
+  }
+  const cleaned = String(value).replace(/[₹,\s]/g, '').trim();
+  if (!cleaned) return 0;
+  const match = cleaned.match(/^(-?)(\d+)(?:\.(\d+))?$/);
+  if (!match) {
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? Math.round(parsed * 100) : 0;
+  }
+  const sign = match[1] === '-' ? -1 : 1;
+  const whole = parseInt(match[2], 10);
+  const fracRaw = (match[3] ?? '').padEnd(3, '0');
+  const paiseDigits = parseInt(fracRaw.slice(0, 2), 10);
+  const roundUp = parseInt(fracRaw.slice(2, 3), 10) >= 5 ? 1 : 0;
+  return sign * (whole * 100 + paiseDigits + roundUp);
 }
 
-export function formatINRCompact(amount: number): string {
-  if (!Number.isFinite(amount)) return '₹0';
-  const abs = Math.abs(amount);
-  const sign = amount < 0 ? '-' : '';
+export function fromPaise(paise: number): number {
+  if (!Number.isFinite(paise)) return 0;
+  return Math.round(paise) / 100;
+}
+
+export function paiseToNumericString(paise: number): string {
+  const safe = Number.isFinite(paise) ? Math.round(paise) : 0;
+  const sign = safe < 0 ? '-' : '';
+  const abs = Math.abs(safe);
+  const rupees = Math.floor(abs / 100);
+  const rem = String(abs % 100).padStart(2, '0');
+  return `${sign}${rupees}.${rem}`;
+}
+
+export function addMoney(...values: Array<number | string | null | undefined>): number {
+  let totalPaise = 0;
+  for (const v of values) {
+    totalPaise += toPaise(v);
+  }
+  return fromPaise(totalPaise);
+}
+
+export function subtractMoney(
+  a: number | string | null | undefined,
+  b: number | string | null | undefined
+): number {
+  return fromPaise(toPaise(a) - toPaise(b));
+}
+
+export function sumMoney(values: Array<number | string | null | undefined>): number {
+  return addMoney(...values);
+}
+
+export function formatINR(
+  amount: number | string | null | undefined,
+  withDecimals = true
+): string {
+  const paise = toPaise(amount);
+  const num = fromPaise(paise);
+  if (!withDecimals) {
+    return new Intl.NumberFormat('en-IN', {
+      style: 'currency',
+      currency: 'INR',
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 0,
+    }).format(Math.round(num));
+  }
+  return inrDecimalFormatter.format(num);
+}
+
+export function formatINRCompact(amount: number | string | null | undefined): string {
+  const num = fromPaise(toPaise(amount));
+  if (!Number.isFinite(num)) return '₹0.00';
+  const abs = Math.abs(num);
+  const sign = num < 0 ? '-' : '';
   if (abs >= 10_000_000) {
     const cr = abs / 10_000_000;
     return `${sign}₹${cr.toFixed(2)} Cr`;
   }
   if (abs >= 100_000) {
     const lakhs = abs / 100_000;
-    const formatted = Number.isInteger(lakhs) || Math.abs(lakhs - Math.round(lakhs)) < 0.005
-      ? Math.round(lakhs).toString()
-      : lakhs.toFixed(2).replace(/\.?0+$/, '');
-    return `${sign}₹${formatted} L`;
+    return `${sign}₹${lakhs.toFixed(2)} L`;
   }
-  return formatINR(amount);
+  return formatINR(num, true);
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

@@ -1,0 +1,856 @@
+-- WARNING: This schema is for context only and is not meant to be run.
+-- Table order and constraints may not be valid for execution.
+
+CREATE TABLE public.schools (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  code character varying NOT NULL UNIQUE,
+  name character varying NOT NULL,
+  currency character varying NOT NULL DEFAULT 'INR'::character varying,
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT schools_pkey PRIMARY KEY (id)
+);
+CREATE TABLE public.campuses (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  code character varying NOT NULL,
+  name character varying NOT NULL,
+  address text,
+  CONSTRAINT campuses_pkey PRIMARY KEY (id),
+  CONSTRAINT campuses_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id)
+);
+CREATE TABLE public.academic_years (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  name character varying NOT NULL,
+  start_date date NOT NULL,
+  end_date date NOT NULL,
+  is_current boolean NOT NULL DEFAULT false,
+  CONSTRAINT academic_years_pkey PRIMARY KEY (id),
+  CONSTRAINT academic_years_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id)
+);
+CREATE TABLE public.departments (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  campus_id uuid,
+  code character varying NOT NULL,
+  name character varying NOT NULL,
+  head_user_id uuid,
+  CONSTRAINT departments_pkey PRIMARY KEY (id),
+  CONSTRAINT departments_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT departments_campus_id_fkey FOREIGN KEY (campus_id) REFERENCES public.campuses(id),
+  CONSTRAINT fk_dept_head FOREIGN KEY (head_user_id) REFERENCES public.users(id)
+);
+CREATE TABLE public.roles (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  code character varying NOT NULL UNIQUE,
+  name character varying NOT NULL,
+  CONSTRAINT roles_pkey PRIMARY KEY (id)
+);
+CREATE TABLE public.users (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  department_id uuid,
+  email character varying NOT NULL UNIQUE,
+  full_name character varying NOT NULL,
+  password_hash text NOT NULL,
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT users_pkey PRIMARY KEY (id),
+  CONSTRAINT users_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT users_department_id_fkey FOREIGN KEY (department_id) REFERENCES public.departments(id)
+);
+CREATE TABLE public.user_roles (
+  user_id uuid NOT NULL,
+  role_id uuid NOT NULL,
+  campus_id uuid,
+  CONSTRAINT user_roles_pkey PRIMARY KEY (user_id, role_id),
+  CONSTRAINT user_roles_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id),
+  CONSTRAINT user_roles_role_id_fkey FOREIGN KEY (role_id) REFERENCES public.roles(id),
+  CONSTRAINT user_roles_campus_id_fkey FOREIGN KEY (campus_id) REFERENCES public.campuses(id)
+);
+CREATE TABLE public.idempotency_keys (
+  key character varying NOT NULL,
+  school_id uuid NOT NULL,
+  endpoint character varying NOT NULL,
+  response_status integer NOT NULL,
+  response_body jsonb NOT NULL,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT idempotency_keys_pkey PRIMARY KEY (key),
+  CONSTRAINT idempotency_keys_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id)
+);
+CREATE TABLE public.audit_logs (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  actor_user_id uuid,
+  actor_type character varying NOT NULL DEFAULT 'user'::character varying,
+  action character varying NOT NULL,
+  entity_type character varying NOT NULL,
+  entity_id uuid NOT NULL,
+  before_state jsonb,
+  after_state jsonb,
+  reason text,
+  correlation_id character varying,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT audit_logs_pkey PRIMARY KEY (id),
+  CONSTRAINT audit_logs_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT audit_logs_actor_user_id_fkey FOREIGN KEY (actor_user_id) REFERENCES public.users(id)
+);
+CREATE TABLE public.students (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  campus_id uuid,
+  admission_number character varying NOT NULL,
+  full_name character varying NOT NULL,
+  grade character varying NOT NULL,
+  section character varying NOT NULL,
+  student_group character varying DEFAULT 'general'::character varying,
+  status character varying NOT NULL DEFAULT 'active'::character varying,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT students_pkey PRIMARY KEY (id),
+  CONSTRAINT students_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT students_campus_id_fkey FOREIGN KEY (campus_id) REFERENCES public.campuses(id)
+);
+CREATE TABLE public.guardians (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  student_id uuid NOT NULL,
+  full_name character varying NOT NULL,
+  relation character varying NOT NULL DEFAULT 'parent'::character varying,
+  phone_e164 character varying,
+  email character varying,
+  whatsapp_consent boolean NOT NULL DEFAULT false,
+  consent_updated_at timestamp with time zone,
+  CONSTRAINT guardians_pkey PRIMARY KEY (id),
+  CONSTRAINT guardians_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT guardians_student_id_fkey FOREIGN KEY (student_id) REFERENCES public.students(id)
+);
+CREATE TABLE public.fee_categories (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  code character varying NOT NULL,
+  name character varying NOT NULL,
+  description text,
+  CONSTRAINT fee_categories_pkey PRIMARY KEY (id),
+  CONSTRAINT fee_categories_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id)
+);
+CREATE TABLE public.fee_structures (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  academic_year_id uuid NOT NULL,
+  grade character varying NOT NULL,
+  student_group character varying NOT NULL DEFAULT 'general'::character varying,
+  category_id uuid NOT NULL,
+  amount numeric NOT NULL CHECK (amount >= 0::numeric),
+  installment_count integer NOT NULL DEFAULT 1 CHECK (installment_count >= 1),
+  CONSTRAINT fee_structures_pkey PRIMARY KEY (id),
+  CONSTRAINT fee_structures_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT fee_structures_academic_year_id_fkey FOREIGN KEY (academic_year_id) REFERENCES public.academic_years(id),
+  CONSTRAINT fee_structures_category_id_fkey FOREIGN KEY (category_id) REFERENCES public.fee_categories(id)
+);
+CREATE TABLE public.fee_invoices (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  academic_year_id uuid NOT NULL,
+  student_id uuid NOT NULL,
+  invoice_number character varying NOT NULL,
+  installment_label character varying NOT NULL DEFAULT 'Term 1'::character varying,
+  issue_date date NOT NULL,
+  due_date date NOT NULL,
+  gross_amount numeric NOT NULL CHECK (gross_amount >= 0::numeric),
+  concession_amount numeric NOT NULL DEFAULT 0 CHECK (concession_amount >= 0::numeric),
+  net_amount numeric NOT NULL CHECK (net_amount >= 0::numeric),
+  paid_amount numeric NOT NULL DEFAULT 0 CHECK (paid_amount >= 0::numeric),
+  status character varying NOT NULL DEFAULT 'issued'::character varying,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  overdue_days integer NOT NULL DEFAULT 0,
+  ageing_bucket character varying NOT NULL DEFAULT 'current'::character varying,
+  CONSTRAINT fee_invoices_pkey PRIMARY KEY (id),
+  CONSTRAINT fee_invoices_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT fee_invoices_academic_year_id_fkey FOREIGN KEY (academic_year_id) REFERENCES public.academic_years(id),
+  CONSTRAINT fee_invoices_student_id_fkey FOREIGN KEY (student_id) REFERENCES public.students(id)
+);
+CREATE TABLE public.fee_invoice_items (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  invoice_id uuid NOT NULL,
+  category_id uuid NOT NULL,
+  description character varying,
+  amount numeric NOT NULL CHECK (amount >= 0::numeric),
+  CONSTRAINT fee_invoice_items_pkey PRIMARY KEY (id),
+  CONSTRAINT fee_invoice_items_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES public.fee_invoices(id),
+  CONSTRAINT fee_invoice_items_category_id_fkey FOREIGN KEY (category_id) REFERENCES public.fee_categories(id)
+);
+CREATE TABLE public.fee_concessions_refunds (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  invoice_id uuid NOT NULL,
+  request_type character varying NOT NULL,
+  amount numeric NOT NULL CHECK (amount > 0::numeric),
+  reason text NOT NULL,
+  status character varying NOT NULL DEFAULT 'submitted'::character varying,
+  requested_by uuid NOT NULL,
+  approved_by uuid,
+  approved_at timestamp with time zone,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT fee_concessions_refunds_pkey PRIMARY KEY (id),
+  CONSTRAINT fee_concessions_refunds_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT fee_concessions_refunds_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES public.fee_invoices(id),
+  CONSTRAINT fee_concessions_refunds_requested_by_fkey FOREIGN KEY (requested_by) REFERENCES public.users(id),
+  CONSTRAINT fee_concessions_refunds_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id)
+);
+CREATE TABLE public.payments (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  student_id uuid NOT NULL,
+  payment_reference character varying NOT NULL,
+  payment_mode character varying NOT NULL,
+  amount numeric NOT NULL CHECK (amount > 0::numeric),
+  payment_date date NOT NULL,
+  verification_status character varying NOT NULL DEFAULT 'unverified'::character varying,
+  recorded_by uuid NOT NULL,
+  verified_by uuid,
+  verified_at timestamp with time zone,
+  notes text,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT payments_pkey PRIMARY KEY (id),
+  CONSTRAINT payments_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT payments_student_id_fkey FOREIGN KEY (student_id) REFERENCES public.students(id),
+  CONSTRAINT payments_recorded_by_fkey FOREIGN KEY (recorded_by) REFERENCES public.users(id),
+  CONSTRAINT payments_verified_by_fkey FOREIGN KEY (verified_by) REFERENCES public.users(id)
+);
+CREATE TABLE public.payment_allocations (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  payment_id uuid NOT NULL,
+  invoice_id uuid NOT NULL,
+  allocated_amount numeric NOT NULL,
+  is_reversal boolean NOT NULL DEFAULT false,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT payment_allocations_pkey PRIMARY KEY (id),
+  CONSTRAINT payment_allocations_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT payment_allocations_payment_id_fkey FOREIGN KEY (payment_id) REFERENCES public.payments(id),
+  CONSTRAINT payment_allocations_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES public.fee_invoices(id)
+);
+CREATE TABLE public.bank_accounts (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  account_name character varying NOT NULL,
+  bank_name character varying NOT NULL,
+  account_number_masked character varying NOT NULL,
+  opening_balance numeric NOT NULL DEFAULT 0,
+  current_balance numeric NOT NULL DEFAULT 0,
+  is_active boolean NOT NULL DEFAULT true,
+  CONSTRAINT bank_accounts_pkey PRIMARY KEY (id),
+  CONSTRAINT bank_accounts_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id)
+);
+CREATE TABLE public.bank_transactions (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  bank_account_id uuid NOT NULL,
+  import_batch_id uuid NOT NULL,
+  bank_reference character varying NOT NULL,
+  normalized_reference character varying NOT NULL,
+  txn_date date NOT NULL,
+  direction character varying NOT NULL DEFAULT 'credit'::character varying,
+  amount numeric NOT NULL CHECK (amount > 0::numeric),
+  raw_description text,
+  dedup_hash character varying NOT NULL,
+  recon_status character varying NOT NULL DEFAULT 'unmatched'::character varying,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT bank_transactions_pkey PRIMARY KEY (id),
+  CONSTRAINT bank_transactions_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT bank_transactions_bank_account_id_fkey FOREIGN KEY (bank_account_id) REFERENCES public.bank_accounts(id)
+);
+CREATE TABLE public.reconciliations (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  bank_transaction_id uuid NOT NULL UNIQUE,
+  payment_id uuid,
+  match_confidence character varying NOT NULL,
+  match_evidence jsonb,
+  status character varying NOT NULL DEFAULT 'pending_review'::character varying,
+  reviewed_by uuid,
+  reviewed_at timestamp with time zone,
+  notes text,
+  suggested_invoice_id uuid,
+  ai_explanation text,
+  CONSTRAINT reconciliations_pkey PRIMARY KEY (id),
+  CONSTRAINT reconciliations_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT reconciliations_bank_transaction_id_fkey FOREIGN KEY (bank_transaction_id) REFERENCES public.bank_transactions(id),
+  CONSTRAINT reconciliations_payment_id_fkey FOREIGN KEY (payment_id) REFERENCES public.payments(id),
+  CONSTRAINT reconciliations_reviewed_by_fkey FOREIGN KEY (reviewed_by) REFERENCES public.users(id),
+  CONSTRAINT reconciliations_suggested_invoice_id_fkey FOREIGN KEY (suggested_invoice_id) REFERENCES public.fee_invoices(id)
+);
+CREATE TABLE public.reminders (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  student_id uuid NOT NULL,
+  invoice_id uuid,
+  channel character varying NOT NULL DEFAULT 'whatsapp_mock'::character varying,
+  template_key character varying NOT NULL,
+  message_preview text NOT NULL,
+  idempotency_key character varying NOT NULL UNIQUE,
+  status character varying NOT NULL DEFAULT 'pending_approval'::character varying,
+  approved_by uuid,
+  sent_at timestamp with time zone,
+  workflow_run_id uuid,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT reminders_pkey PRIMARY KEY (id),
+  CONSTRAINT reminders_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT reminders_student_id_fkey FOREIGN KEY (student_id) REFERENCES public.students(id),
+  CONSTRAINT reminders_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES public.fee_invoices(id),
+  CONSTRAINT reminders_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id)
+);
+CREATE TABLE public.cost_centres (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  department_id uuid NOT NULL,
+  code character varying NOT NULL,
+  name character varying NOT NULL,
+  CONSTRAINT cost_centres_pkey PRIMARY KEY (id),
+  CONSTRAINT cost_centres_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT cost_centres_department_id_fkey FOREIGN KEY (department_id) REFERENCES public.departments(id)
+);
+CREATE TABLE public.budgets (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  academic_year_id uuid NOT NULL,
+  department_id uuid NOT NULL,
+  cost_centre_id uuid,
+  cost_category character varying NOT NULL,
+  approved_amount numeric NOT NULL CHECK (approved_amount >= 0::numeric),
+  warning_threshold_pct numeric NOT NULL DEFAULT 80.00,
+  status character varying NOT NULL DEFAULT 'approved'::character varying,
+  approved_by uuid,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT budgets_pkey PRIMARY KEY (id),
+  CONSTRAINT budgets_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT budgets_academic_year_id_fkey FOREIGN KEY (academic_year_id) REFERENCES public.academic_years(id),
+  CONSTRAINT budgets_department_id_fkey FOREIGN KEY (department_id) REFERENCES public.departments(id),
+  CONSTRAINT budgets_cost_centre_id_fkey FOREIGN KEY (cost_centre_id) REFERENCES public.cost_centres(id),
+  CONSTRAINT budgets_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id)
+);
+CREATE TABLE public.budget_monthly_allocations (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  budget_id uuid NOT NULL,
+  month_date date NOT NULL,
+  allocated_amount numeric NOT NULL CHECK (allocated_amount >= 0::numeric),
+  CONSTRAINT budget_monthly_allocations_pkey PRIMARY KEY (id),
+  CONSTRAINT budget_monthly_allocations_budget_id_fkey FOREIGN KEY (budget_id) REFERENCES public.budgets(id)
+);
+CREATE TABLE public.budget_commitments (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  budget_id uuid NOT NULL,
+  source_type character varying NOT NULL,
+  source_id uuid NOT NULL,
+  committed_amount numeric NOT NULL CHECK (committed_amount >= 0::numeric),
+  status character varying NOT NULL DEFAULT 'open'::character varying,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  updated_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT budget_commitments_pkey PRIMARY KEY (id),
+  CONSTRAINT budget_commitments_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT budget_commitments_budget_id_fkey FOREIGN KEY (budget_id) REFERENCES public.budgets(id)
+);
+CREATE TABLE public.vendors (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  vendor_code character varying NOT NULL,
+  name character varying NOT NULL,
+  category character varying NOT NULL,
+  tax_id character varying,
+  contact_name character varying,
+  contact_email character varying,
+  contact_phone character varying,
+  payment_terms_days integer NOT NULL DEFAULT 30,
+  status character varying NOT NULL DEFAULT 'active'::character varying,
+  CONSTRAINT vendors_pkey PRIMARY KEY (id),
+  CONSTRAINT vendors_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id)
+);
+CREATE TABLE public.vendor_contracts (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  vendor_id uuid NOT NULL,
+  contract_number character varying NOT NULL,
+  title character varying NOT NULL,
+  start_date date NOT NULL,
+  end_date date NOT NULL,
+  contract_value numeric NOT NULL DEFAULT 0,
+  status character varying NOT NULL DEFAULT 'active'::character varying,
+  CONSTRAINT vendor_contracts_pkey PRIMARY KEY (id),
+  CONSTRAINT vendor_contracts_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT vendor_contracts_vendor_id_fkey FOREIGN KEY (vendor_id) REFERENCES public.vendors(id)
+);
+CREATE TABLE public.storage_locations (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  campus_id uuid,
+  code character varying NOT NULL,
+  name character varying NOT NULL,
+  CONSTRAINT storage_locations_pkey PRIMARY KEY (id),
+  CONSTRAINT storage_locations_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT storage_locations_campus_id_fkey FOREIGN KEY (campus_id) REFERENCES public.campuses(id)
+);
+CREATE TABLE public.inventory_items (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  item_code character varying NOT NULL,
+  name character varying NOT NULL,
+  category character varying NOT NULL,
+  unit character varying NOT NULL,
+  reorder_level numeric NOT NULL DEFAULT 0 CHECK (reorder_level >= 0::numeric),
+  weighted_avg_cost numeric NOT NULL DEFAULT 0 CHECK (weighted_avg_cost >= 0::numeric),
+  preferred_vendor_id uuid,
+  is_asset_item boolean NOT NULL DEFAULT false,
+  CONSTRAINT inventory_items_pkey PRIMARY KEY (id),
+  CONSTRAINT inventory_items_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT inventory_items_preferred_vendor_id_fkey FOREIGN KEY (preferred_vendor_id) REFERENCES public.vendors(id)
+);
+CREATE TABLE public.inventory_balances (
+  item_id uuid NOT NULL,
+  location_id uuid NOT NULL,
+  quantity_on_hand numeric NOT NULL DEFAULT 0 CHECK (quantity_on_hand >= 0::numeric),
+  CONSTRAINT inventory_balances_pkey PRIMARY KEY (item_id, location_id),
+  CONSTRAINT inventory_balances_item_id_fkey FOREIGN KEY (item_id) REFERENCES public.inventory_items(id),
+  CONSTRAINT inventory_balances_location_id_fkey FOREIGN KEY (location_id) REFERENCES public.storage_locations(id)
+);
+CREATE TABLE public.stock_transactions (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  item_id uuid NOT NULL,
+  location_id uuid NOT NULL,
+  txn_type character varying NOT NULL,
+  quantity_delta numeric NOT NULL,
+  unit_cost numeric NOT NULL DEFAULT 0,
+  reference_type character varying NOT NULL,
+  reference_id uuid NOT NULL,
+  idempotency_key character varying UNIQUE,
+  performed_by uuid NOT NULL,
+  approved_by uuid,
+  notes text,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT stock_transactions_pkey PRIMARY KEY (id),
+  CONSTRAINT stock_transactions_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT stock_transactions_item_id_fkey FOREIGN KEY (item_id) REFERENCES public.inventory_items(id),
+  CONSTRAINT stock_transactions_location_id_fkey FOREIGN KEY (location_id) REFERENCES public.storage_locations(id),
+  CONSTRAINT stock_transactions_performed_by_fkey FOREIGN KEY (performed_by) REFERENCES public.users(id),
+  CONSTRAINT stock_transactions_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id)
+);
+CREATE TABLE public.purchase_requests (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  academic_year_id uuid NOT NULL,
+  pr_number character varying NOT NULL,
+  department_id uuid NOT NULL,
+  budget_id uuid,
+  requested_by uuid NOT NULL,
+  required_by date NOT NULL,
+  priority character varying NOT NULL DEFAULT 'normal'::character varying,
+  justification text NOT NULL,
+  estimated_total numeric NOT NULL DEFAULT 0,
+  budget_check_status character varying NOT NULL DEFAULT 'unchecked'::character varying,
+  status character varying NOT NULL DEFAULT 'draft'::character varying,
+  approved_by uuid,
+  approved_at timestamp with time zone,
+  rejection_reason text,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT purchase_requests_pkey PRIMARY KEY (id),
+  CONSTRAINT purchase_requests_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT purchase_requests_academic_year_id_fkey FOREIGN KEY (academic_year_id) REFERENCES public.academic_years(id),
+  CONSTRAINT purchase_requests_department_id_fkey FOREIGN KEY (department_id) REFERENCES public.departments(id),
+  CONSTRAINT purchase_requests_budget_id_fkey FOREIGN KEY (budget_id) REFERENCES public.budgets(id),
+  CONSTRAINT purchase_requests_requested_by_fkey FOREIGN KEY (requested_by) REFERENCES public.users(id),
+  CONSTRAINT purchase_requests_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id)
+);
+CREATE TABLE public.purchase_request_lines (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  pr_id uuid NOT NULL,
+  item_id uuid NOT NULL,
+  requested_qty numeric NOT NULL CHECK (requested_qty > 0::numeric),
+  available_stock_snapshot numeric NOT NULL DEFAULT 0,
+  estimated_unit_cost numeric NOT NULL CHECK (estimated_unit_cost >= 0::numeric),
+  CONSTRAINT purchase_request_lines_pkey PRIMARY KEY (id),
+  CONSTRAINT purchase_request_lines_pr_id_fkey FOREIGN KEY (pr_id) REFERENCES public.purchase_requests(id),
+  CONSTRAINT purchase_request_lines_item_id_fkey FOREIGN KEY (item_id) REFERENCES public.inventory_items(id)
+);
+CREATE TABLE public.rfqs (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  pr_id uuid NOT NULL,
+  rfq_number character varying NOT NULL,
+  submission_deadline date NOT NULL,
+  status character varying NOT NULL DEFAULT 'open'::character varying,
+  CONSTRAINT rfqs_pkey PRIMARY KEY (id),
+  CONSTRAINT rfqs_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT rfqs_pr_id_fkey FOREIGN KEY (pr_id) REFERENCES public.purchase_requests(id)
+);
+CREATE TABLE public.vendor_quotations (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  pr_id uuid NOT NULL,
+  rfq_id uuid,
+  vendor_id uuid NOT NULL,
+  quoted_subtotal numeric NOT NULL CHECK (quoted_subtotal >= 0::numeric),
+  tax_amount numeric NOT NULL DEFAULT 0 CHECK (tax_amount >= 0::numeric),
+  quoted_total numeric NOT NULL CHECK (quoted_total >= 0::numeric),
+  delivery_days integer NOT NULL CHECK (delivery_days >= 0),
+  notes text,
+  is_selected boolean NOT NULL DEFAULT false,
+  selection_reason text,
+  selected_by uuid,
+  CONSTRAINT vendor_quotations_pkey PRIMARY KEY (id),
+  CONSTRAINT vendor_quotations_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT vendor_quotations_pr_id_fkey FOREIGN KEY (pr_id) REFERENCES public.purchase_requests(id),
+  CONSTRAINT vendor_quotations_rfq_id_fkey FOREIGN KEY (rfq_id) REFERENCES public.rfqs(id),
+  CONSTRAINT vendor_quotations_vendor_id_fkey FOREIGN KEY (vendor_id) REFERENCES public.vendors(id),
+  CONSTRAINT vendor_quotations_selected_by_fkey FOREIGN KEY (selected_by) REFERENCES public.users(id)
+);
+CREATE TABLE public.purchase_orders (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  academic_year_id uuid NOT NULL,
+  po_number character varying NOT NULL,
+  pr_id uuid NOT NULL,
+  quotation_id uuid,
+  vendor_id uuid NOT NULL,
+  department_id uuid NOT NULL,
+  budget_id uuid,
+  order_date date NOT NULL,
+  expected_delivery date NOT NULL,
+  subtotal_amount numeric NOT NULL CHECK (subtotal_amount >= 0::numeric),
+  tax_amount numeric NOT NULL DEFAULT 0 CHECK (tax_amount >= 0::numeric),
+  total_amount numeric NOT NULL CHECK (total_amount >= 0::numeric),
+  status character varying NOT NULL DEFAULT 'draft'::character varying,
+  approved_by uuid,
+  approved_at timestamp with time zone,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT purchase_orders_pkey PRIMARY KEY (id),
+  CONSTRAINT purchase_orders_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT purchase_orders_academic_year_id_fkey FOREIGN KEY (academic_year_id) REFERENCES public.academic_years(id),
+  CONSTRAINT purchase_orders_pr_id_fkey FOREIGN KEY (pr_id) REFERENCES public.purchase_requests(id),
+  CONSTRAINT purchase_orders_quotation_id_fkey FOREIGN KEY (quotation_id) REFERENCES public.vendor_quotations(id),
+  CONSTRAINT purchase_orders_vendor_id_fkey FOREIGN KEY (vendor_id) REFERENCES public.vendors(id),
+  CONSTRAINT purchase_orders_department_id_fkey FOREIGN KEY (department_id) REFERENCES public.departments(id),
+  CONSTRAINT purchase_orders_budget_id_fkey FOREIGN KEY (budget_id) REFERENCES public.budgets(id),
+  CONSTRAINT purchase_orders_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id)
+);
+CREATE TABLE public.purchase_order_lines (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  po_id uuid NOT NULL,
+  item_id uuid NOT NULL,
+  ordered_qty numeric NOT NULL CHECK (ordered_qty > 0::numeric),
+  received_accepted_qty numeric NOT NULL DEFAULT 0 CHECK (received_accepted_qty >= 0::numeric),
+  unit_price numeric NOT NULL CHECK (unit_price >= 0::numeric),
+  tax_amount numeric NOT NULL DEFAULT 0 CHECK (tax_amount >= 0::numeric),
+  CONSTRAINT purchase_order_lines_pkey PRIMARY KEY (id),
+  CONSTRAINT purchase_order_lines_po_id_fkey FOREIGN KEY (po_id) REFERENCES public.purchase_orders(id),
+  CONSTRAINT purchase_order_lines_item_id_fkey FOREIGN KEY (item_id) REFERENCES public.inventory_items(id)
+);
+CREATE TABLE public.goods_receipts (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  grn_number character varying NOT NULL,
+  po_id uuid NOT NULL,
+  location_id uuid NOT NULL,
+  received_date date NOT NULL,
+  idempotency_key character varying NOT NULL UNIQUE,
+  status character varying NOT NULL DEFAULT 'posted'::character varying,
+  received_by uuid NOT NULL,
+  notes text,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  accepted_total_value numeric NOT NULL DEFAULT 0,
+  CONSTRAINT goods_receipts_pkey PRIMARY KEY (id),
+  CONSTRAINT goods_receipts_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT goods_receipts_po_id_fkey FOREIGN KEY (po_id) REFERENCES public.purchase_orders(id),
+  CONSTRAINT goods_receipts_location_id_fkey FOREIGN KEY (location_id) REFERENCES public.storage_locations(id),
+  CONSTRAINT goods_receipts_received_by_fkey FOREIGN KEY (received_by) REFERENCES public.users(id)
+);
+CREATE TABLE public.goods_receipt_lines (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  grn_id uuid NOT NULL,
+  po_line_id uuid NOT NULL,
+  item_id uuid NOT NULL,
+  received_qty numeric NOT NULL CHECK (received_qty >= 0::numeric),
+  accepted_qty numeric NOT NULL CHECK (accepted_qty >= 0::numeric),
+  rejected_qty numeric NOT NULL DEFAULT 0 CHECK (rejected_qty >= 0::numeric),
+  CONSTRAINT goods_receipt_lines_pkey PRIMARY KEY (id),
+  CONSTRAINT goods_receipt_lines_grn_id_fkey FOREIGN KEY (grn_id) REFERENCES public.goods_receipts(id),
+  CONSTRAINT goods_receipt_lines_po_line_id_fkey FOREIGN KEY (po_line_id) REFERENCES public.purchase_order_lines(id),
+  CONSTRAINT goods_receipt_lines_item_id_fkey FOREIGN KEY (item_id) REFERENCES public.inventory_items(id)
+);
+CREATE TABLE public.vendor_invoices (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  academic_year_id uuid NOT NULL,
+  vendor_id uuid NOT NULL,
+  po_id uuid,
+  grn_id uuid,
+  department_id uuid NOT NULL,
+  budget_id uuid,
+  invoice_number character varying NOT NULL,
+  invoice_date date NOT NULL,
+  due_date date NOT NULL,
+  subtotal_amount numeric NOT NULL CHECK (subtotal_amount >= 0::numeric),
+  tax_amount numeric NOT NULL DEFAULT 0 CHECK (tax_amount >= 0::numeric),
+  total_amount numeric NOT NULL CHECK (total_amount >= 0::numeric),
+  paid_amount numeric NOT NULL DEFAULT 0 CHECK (paid_amount >= 0::numeric),
+  three_way_match_status character varying NOT NULL DEFAULT 'not_applicable'::character varying,
+  extraction_confidence jsonb,
+  status character varying NOT NULL DEFAULT 'draft'::character varying,
+  submitted_by uuid NOT NULL,
+  approved_by uuid,
+  approved_at timestamp with time zone,
+  rejection_reason text,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  validation_findings jsonb DEFAULT '[]'::jsonb,
+  requires_human_review boolean NOT NULL DEFAULT true,
+  CONSTRAINT vendor_invoices_pkey PRIMARY KEY (id),
+  CONSTRAINT vendor_invoices_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT vendor_invoices_academic_year_id_fkey FOREIGN KEY (academic_year_id) REFERENCES public.academic_years(id),
+  CONSTRAINT vendor_invoices_vendor_id_fkey FOREIGN KEY (vendor_id) REFERENCES public.vendors(id),
+  CONSTRAINT vendor_invoices_po_id_fkey FOREIGN KEY (po_id) REFERENCES public.purchase_orders(id),
+  CONSTRAINT vendor_invoices_grn_id_fkey FOREIGN KEY (grn_id) REFERENCES public.goods_receipts(id),
+  CONSTRAINT vendor_invoices_department_id_fkey FOREIGN KEY (department_id) REFERENCES public.departments(id),
+  CONSTRAINT vendor_invoices_budget_id_fkey FOREIGN KEY (budget_id) REFERENCES public.budgets(id),
+  CONSTRAINT vendor_invoices_submitted_by_fkey FOREIGN KEY (submitted_by) REFERENCES public.users(id),
+  CONSTRAINT vendor_invoices_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id)
+);
+CREATE TABLE public.payment_proposals (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  proposal_number character varying NOT NULL,
+  bank_account_id uuid NOT NULL,
+  scheduled_date date NOT NULL,
+  total_amount numeric NOT NULL CHECK (total_amount > 0::numeric),
+  status character varying NOT NULL DEFAULT 'draft'::character varying,
+  prepared_by uuid NOT NULL,
+  approved_by uuid,
+  approved_at timestamp with time zone,
+  mock_payment_ref character varying,
+  CONSTRAINT payment_proposals_pkey PRIMARY KEY (id),
+  CONSTRAINT payment_proposals_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT payment_proposals_bank_account_id_fkey FOREIGN KEY (bank_account_id) REFERENCES public.bank_accounts(id),
+  CONSTRAINT payment_proposals_prepared_by_fkey FOREIGN KEY (prepared_by) REFERENCES public.users(id),
+  CONSTRAINT payment_proposals_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id)
+);
+CREATE TABLE public.payment_proposal_items (
+  proposal_id uuid NOT NULL,
+  vendor_invoice_id uuid NOT NULL,
+  amount numeric NOT NULL CHECK (amount > 0::numeric),
+  CONSTRAINT payment_proposal_items_pkey PRIMARY KEY (proposal_id, vendor_invoice_id),
+  CONSTRAINT payment_proposal_items_proposal_id_fkey FOREIGN KEY (proposal_id) REFERENCES public.payment_proposals(id),
+  CONSTRAINT payment_proposal_items_vendor_invoice_id_fkey FOREIGN KEY (vendor_invoice_id) REFERENCES public.vendor_invoices(id)
+);
+CREATE TABLE public.expense_requests (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  academic_year_id uuid NOT NULL,
+  department_id uuid NOT NULL,
+  budget_id uuid NOT NULL,
+  vendor_id uuid,
+  title character varying NOT NULL,
+  amount numeric NOT NULL CHECK (amount > 0::numeric),
+  required_date date NOT NULL,
+  budget_check_status character varying NOT NULL,
+  status character varying NOT NULL DEFAULT 'submitted'::character varying,
+  requested_by uuid NOT NULL,
+  approved_by uuid,
+  approved_at timestamp with time zone,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT expense_requests_pkey PRIMARY KEY (id),
+  CONSTRAINT expense_requests_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT expense_requests_academic_year_id_fkey FOREIGN KEY (academic_year_id) REFERENCES public.academic_years(id),
+  CONSTRAINT expense_requests_department_id_fkey FOREIGN KEY (department_id) REFERENCES public.departments(id),
+  CONSTRAINT expense_requests_budget_id_fkey FOREIGN KEY (budget_id) REFERENCES public.budgets(id),
+  CONSTRAINT expense_requests_vendor_id_fkey FOREIGN KEY (vendor_id) REFERENCES public.vendors(id),
+  CONSTRAINT expense_requests_requested_by_fkey FOREIGN KEY (requested_by) REFERENCES public.users(id),
+  CONSTRAINT expense_requests_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id)
+);
+CREATE TABLE public.cashflow_forecast_items (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  academic_year_id uuid NOT NULL,
+  forecast_date date NOT NULL,
+  flow_direction character varying NOT NULL,
+  certainty_bucket character varying NOT NULL,
+  category character varying NOT NULL,
+  amount numeric NOT NULL CHECK (amount >= 0::numeric),
+  source_type character varying,
+  source_id uuid,
+  notes text,
+  CONSTRAINT cashflow_forecast_items_pkey PRIMARY KEY (id),
+  CONSTRAINT cashflow_forecast_items_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT cashflow_forecast_items_academic_year_id_fkey FOREIGN KEY (academic_year_id) REFERENCES public.academic_years(id)
+);
+CREATE TABLE public.vehicles (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  campus_id uuid,
+  registration_number character varying NOT NULL,
+  vehicle_type character varying NOT NULL,
+  capacity integer NOT NULL CHECK (capacity > 0),
+  assigned_route character varying,
+  driver_name character varying,
+  odometer_km integer NOT NULL DEFAULT 0 CHECK (odometer_km >= 0),
+  last_service_date date,
+  status character varying NOT NULL DEFAULT 'available'::character varying,
+  CONSTRAINT vehicles_pkey PRIMARY KEY (id),
+  CONSTRAINT vehicles_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT vehicles_campus_id_fkey FOREIGN KEY (campus_id) REFERENCES public.campuses(id)
+);
+CREATE TABLE public.vehicle_documents (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  vehicle_id uuid NOT NULL,
+  doc_type character varying NOT NULL,
+  reference_number character varying NOT NULL,
+  expiry_date date NOT NULL,
+  CONSTRAINT vehicle_documents_pkey PRIMARY KEY (id),
+  CONSTRAINT vehicle_documents_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT vehicle_documents_vehicle_id_fkey FOREIGN KEY (vehicle_id) REFERENCES public.vehicles(id)
+);
+CREATE TABLE public.maintenance_requests (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  target_type character varying NOT NULL,
+  vehicle_id uuid,
+  facility_id uuid,
+  asset_id uuid,
+  vendor_id uuid,
+  issue_category character varying NOT NULL,
+  description text NOT NULL,
+  priority character varying NOT NULL DEFAULT 'normal'::character varying,
+  estimated_cost numeric NOT NULL DEFAULT 0,
+  actual_cost numeric,
+  status character varying NOT NULL DEFAULT 'submitted'::character varying,
+  reported_by uuid NOT NULL,
+  approved_by uuid,
+  scheduled_date date,
+  completed_at timestamp with time zone,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT maintenance_requests_pkey PRIMARY KEY (id),
+  CONSTRAINT maintenance_requests_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT maintenance_requests_vehicle_id_fkey FOREIGN KEY (vehicle_id) REFERENCES public.vehicles(id),
+  CONSTRAINT maintenance_requests_vendor_id_fkey FOREIGN KEY (vendor_id) REFERENCES public.vendors(id),
+  CONSTRAINT maintenance_requests_reported_by_fkey FOREIGN KEY (reported_by) REFERENCES public.users(id),
+  CONSTRAINT maintenance_requests_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id)
+);
+CREATE TABLE public.fuel_logs (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  vehicle_id uuid NOT NULL,
+  fill_date date NOT NULL,
+  litres numeric NOT NULL CHECK (litres > 0::numeric),
+  cost numeric NOT NULL CHECK (cost > 0::numeric),
+  odometer_km integer NOT NULL,
+  CONSTRAINT fuel_logs_pkey PRIMARY KEY (id),
+  CONSTRAINT fuel_logs_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT fuel_logs_vehicle_id_fkey FOREIGN KEY (vehicle_id) REFERENCES public.vehicles(id)
+);
+CREATE TABLE public.buildings_facilities (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  campus_id uuid,
+  code character varying NOT NULL,
+  name character varying NOT NULL,
+  facility_type character varying NOT NULL,
+  CONSTRAINT buildings_facilities_pkey PRIMARY KEY (id),
+  CONSTRAINT buildings_facilities_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT buildings_facilities_campus_id_fkey FOREIGN KEY (campus_id) REFERENCES public.campuses(id)
+);
+CREATE TABLE public.assets (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  campus_id uuid,
+  asset_tag character varying NOT NULL,
+  name character varying NOT NULL,
+  category character varying NOT NULL,
+  department_id uuid,
+  custodian_user_id uuid,
+  po_id uuid,
+  purchase_date date NOT NULL,
+  purchase_value numeric NOT NULL CHECK (purchase_value >= 0::numeric),
+  useful_life_months integer NOT NULL DEFAULT 60,
+  warranty_expiry date,
+  status character varying NOT NULL DEFAULT 'active'::character varying,
+  CONSTRAINT assets_pkey PRIMARY KEY (id),
+  CONSTRAINT assets_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT assets_campus_id_fkey FOREIGN KEY (campus_id) REFERENCES public.campuses(id),
+  CONSTRAINT assets_department_id_fkey FOREIGN KEY (department_id) REFERENCES public.departments(id),
+  CONSTRAINT assets_custodian_user_id_fkey FOREIGN KEY (custodian_user_id) REFERENCES public.users(id),
+  CONSTRAINT assets_po_id_fkey FOREIGN KEY (po_id) REFERENCES public.purchase_orders(id)
+);
+CREATE TABLE public.staff_profiles (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  user_id uuid,
+  employee_code character varying NOT NULL,
+  full_name character varying NOT NULL,
+  department_id uuid NOT NULL,
+  designation character varying NOT NULL,
+  employment_status character varying NOT NULL DEFAULT 'active'::character varying,
+  CONSTRAINT staff_profiles_pkey PRIMARY KEY (id),
+  CONSTRAINT staff_profiles_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT staff_profiles_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id),
+  CONSTRAINT staff_profiles_department_id_fkey FOREIGN KEY (department_id) REFERENCES public.departments(id)
+);
+CREATE TABLE public.staff_attendance_leaves (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  staff_id uuid NOT NULL,
+  record_type character varying NOT NULL,
+  record_date date NOT NULL,
+  attendance_status character varying,
+  leave_type character varying,
+  approval_status character varying NOT NULL DEFAULT 'approved'::character varying,
+  approved_by uuid,
+  notes text,
+  CONSTRAINT staff_attendance_leaves_pkey PRIMARY KEY (id),
+  CONSTRAINT staff_attendance_leaves_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT staff_attendance_leaves_staff_id_fkey FOREIGN KEY (staff_id) REFERENCES public.staff_profiles(id),
+  CONSTRAINT staff_attendance_leaves_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id)
+);
+CREATE TABLE public.workflow_runs (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  workflow_code character varying NOT NULL,
+  workflow_name character varying NOT NULL,
+  trigger_entity_type character varying,
+  trigger_entity_id uuid,
+  idempotency_key character varying UNIQUE,
+  status character varying NOT NULL DEFAULT 'queued'::character varying,
+  input_payload jsonb,
+  output_summary jsonb,
+  error_message text,
+  started_at timestamp with time zone NOT NULL DEFAULT now(),
+  finished_at timestamp with time zone,
+  CONSTRAINT workflow_runs_pkey PRIMARY KEY (id),
+  CONSTRAINT workflow_runs_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id)
+);
+CREATE TABLE public.system_alerts (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  module character varying NOT NULL,
+  severity character varying NOT NULL DEFAULT 'warning'::character varying,
+  dedup_key character varying NOT NULL,
+  title character varying NOT NULL,
+  details jsonb,
+  target_route character varying NOT NULL,
+  status character varying NOT NULL DEFAULT 'open'::character varying,
+  created_at timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT system_alerts_pkey PRIMARY KEY (id),
+  CONSTRAINT system_alerts_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id)
+);
+CREATE TABLE public.maintenance_schedules (
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  school_id uuid NOT NULL,
+  vehicle_id uuid NOT NULL,
+  service_type character varying NOT NULL,
+  due_date date NOT NULL,
+  due_odometer integer,
+  estimated_cost numeric NOT NULL DEFAULT 0,
+  status character varying NOT NULL DEFAULT 'scheduled'::character varying,
+  CONSTRAINT maintenance_schedules_pkey PRIMARY KEY (id),
+  CONSTRAINT maintenance_schedules_school_id_fkey FOREIGN KEY (school_id) REFERENCES public.schools(id),
+  CONSTRAINT maintenance_schedules_vehicle_id_fkey FOREIGN KEY (vehicle_id) REFERENCES public.vehicles(id)
+);

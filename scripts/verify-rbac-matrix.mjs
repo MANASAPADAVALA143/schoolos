@@ -87,6 +87,10 @@ const EXPECTED = {
     'reminders.preview',
     'reports.operational.read',
   ],
+  TRANSPORT_MANAGER: [
+    'reports.operational.read',
+    'audit.read',
+  ],
   SYSTEM_ADMIN: [
     'audit.read',
     'workflows.monitor',

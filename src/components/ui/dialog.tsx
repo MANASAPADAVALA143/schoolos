@@ -16,7 +16,7 @@ export const DialogContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        'fixed left-[50%] top-[50%] z-50 grid w-[94vw] max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 rounded-[16px] border border-[#C9A96E]/30 bg-white p-6 shadow-elevated focus:outline-none',
+        'fixed left-[50%] top-[50%] z-50 grid w-[94vw] max-w-lg grid-cols-[minmax(0,1fr)] max-h-[90vh] overflow-y-auto overflow-x-hidden translate-x-[-50%] translate-y-[-50%] gap-4 rounded-[16px] border border-[#C9A96E]/30 bg-white p-6 shadow-elevated focus:outline-none',
         className
       )}
       {...props}
@@ -34,7 +34,7 @@ export const DialogContent = React.forwardRef<
 DialogContent.displayName = DialogPrimitive.Content.displayName;
 
 export function DialogHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('flex flex-col space-y-1.5 text-left', className)} {...props} />;
+  return <div className={cn('flex min-w-0 flex-col space-y-1.5 pr-6 text-left', className)} {...props} />;
 }
 
 export const DialogTitle = React.forwardRef<
